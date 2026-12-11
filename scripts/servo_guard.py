@@ -9,8 +9,9 @@ when either rule holds for long enough (an upright robot is first sat down
 with `robot.rest`; a lying one, or one a rest did not fix, gets the cut):
 
 * hot:   a servo at or above `trip_c` for `hot_s` seconds;
-* stall: a servo with |load| >= `stall_load_pct`, tracking error >=
-  `stall_error_rad` and not moving, for `stall_s` seconds.
+* stall: while robotd holds a pose with no policy driving (`held`), a servo
+  with |load| >= `stall_load_pct`, tracking error >= `stall_error_rad` and not
+  moving, for `stall_s` seconds.
 
 Optional overrides live in /etc/robot/servo-guard.json, e.g.
 {"trip_c": 80, "stall_s": 20}. Python 3.8 compatible (the robot's interpreter).
@@ -87,6 +88,7 @@ class Guard:
         servos = state.get('servo_status') or []
         joints = state.get('joints') or []
         targets = state.get('targets') or []
+        holding = state.get('policy') == 'held'
         reason = None
         for i, servo in enumerate(servos):
             name = joint_name(i)
@@ -107,8 +109,11 @@ class Guard:
             load = servo.get('load_percent')
             error = (abs(targets[i] - joints[i])
                      if i < len(targets) and i < len(joints) else 0.0)
-            # The mouth stalls by design when it grips an object; only heat guards it.
-            stalled = (name != 'mouth'
+            # Stalls count only while robotd holds a pose with no policy driving
+            # (`held`): a standing or walking policy tracks under load by design
+            # (knees sit ~0.18 rad off target at 4-9 % load). The mouth grips by
+            # design too. Heat still guards every joint in every mode.
+            stalled = (holding and name != 'mouth'
                        and isinstance(load, (int, float))
                        and abs(load) >= self.s['stall_load_pct']
                        and error >= self.s['stall_error_rad']
@@ -136,8 +141,10 @@ class Guard:
 
 
 def upright(state):
+    # Trunk frame, z up: standing is gravity z = -1 (duck-control/src/fall.rs).
+    # The seated rest pose reads x = -1 and upside down reads z = +1: neither is upright.
     gravity = (state.get('safety') or {}).get('gravity') or []
-    return len(gravity) == 3 and abs(gravity[2]) >= 0.8
+    return len(gravity) == 3 and gravity[2] <= -0.8
 
 
 def rpc(method, params=None, timeout=30.0, path=SOCKET_PATH):

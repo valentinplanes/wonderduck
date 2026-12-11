@@ -11,7 +11,7 @@ guard_mod = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard_mod)
 
 
-def state(temps=None, loads=None, errors=None, moving=False):
+def state(temps=None, loads=None, errors=None, moving=False, policy='held'):
     temps = temps or {}
     loads = loads or {}
     errors = errors or {}
@@ -21,7 +21,7 @@ def state(temps=None, loads=None, errors=None, moving=False):
                            moving=moving, voltage=8.0))
         joints.append(0.2)
         targets.append(0.2 + errors.get(i, 0.0))
-    return dict(servo_status=servos, joints=joints, targets=targets)
+    return dict(servo_status=servos, joints=joints, targets=targets, policy=policy)
 
 
 class GuardTests(unittest.TestCase):
@@ -61,6 +61,15 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(self.run_for(state(loads={5: -7.3}, errors={5: 0.03}), 60))
         self.assertIsNone(self.run_for(state(loads={5: 1.0}, errors={5: 0.2}), 60))
 
+    def test_policy_driven_knees_under_load_are_not_a_stall(self):
+        # Measured 2026-12-11 while standing: knees 4.4-9.4 % load, 0.18 rad off target.
+        for policy in ('stand', 'walk', 'sit', 'rest'):
+            with self.subTest(policy=policy):
+                g = guard_mod.Guard(dict(guard_mod.DEFAULTS))
+                standing = state(loads={3: 9.4, 13: 4.4}, errors={3: 0.18, 13: 0.18}, policy=policy)
+                self.assertIsNone(next((r for t in range(300) if (r := g.update(standing, t * 0.2))), None))
+        self.assertIsNotNone(self.run_for(state(temps={3: 90.0}, policy='walk'), 15))
+
     def test_mouth_gripping_is_not_a_stall_but_heat_still_counts(self):
         self.assertIsNone(self.run_for(state(loads={9: 9.0}, errors={9: 0.3}), 60))
         self.assertIn('mouth', self.run_for(state(temps={9: 85.0}), 15))
@@ -97,6 +106,9 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard_mod.cut_torque('x', up, False, False,
                          answer({'robot.rest': ok})), 'robot.rest')
         self.assertEqual(guard_mod.cut_torque('x', flat, False, False,
+                         answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
+        upside_down = dict(safety=dict(gravity=[0.0, 0.0, 1.0]))
+        self.assertEqual(guard_mod.cut_torque('x', upside_down, False, False,
                          answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
         self.assertEqual(guard_mod.cut_torque('x', up, False, True,
                          answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')

@@ -9,7 +9,7 @@ retried every second. robotd itself only relies on the servos' own 120 °C cut-o
 | --- | --- |
 | Warn in the journal | ≥ 70 °C |
 | Hot: protect | ≥ 80 °C for 10 s |
-| Stall: protect | \|load\| ≥ 4 %, tracking error ≥ 0.08 rad, not moving, for 20 s (not the mouth: it grips by design) |
+| Stall: protect | only while holding a pose with no policy driving (`held`): \|load\| ≥ 4 %, tracking error ≥ 0.08 rad, not moving, for 20 s. Not the mouth (it grips by design). Standing/walking knees normally run 0.18 rad off target at 4–9 % load |
 | Re-arm after a cut | 30 s |
 
 Override any value in `/etc/robot/servo-guard.json`, e.g. `{"trip_c": 75}`.
