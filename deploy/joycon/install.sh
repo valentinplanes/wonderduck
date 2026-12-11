@@ -34,13 +34,16 @@ sources_changed() {
 driver_ok() {
     ! sources_changed && dkms status "hid-nintendo/$DKMS_VER" -k "$KVER" 2>/dev/null | grep -q installed
 }
+fastconn_ok() {
+    grep -Eq '^[[:space:]]*FastConnectable[[:space:]]*=[[:space:]]*true' /etc/bluetooth/main.conf 2>/dev/null
+}
 joycond_ok() {
     [ -x /usr/bin/joycond ] && [ "$(cat "$JOYCOND_STAMP" 2>/dev/null)" = "$JOYCOND_COMMIT" ] \
         && systemctl is-enabled joycond >/dev/null 2>&1
 }
 
 if [ "${1:-}" = --check ]; then
-    [ -z "$(missing_pkgs)" ] && driver_ok && joycond_ok
+    [ -z "$(missing_pkgs)" ] && driver_ok && joycond_ok && fastconn_ok
     exit
 fi
 
@@ -85,6 +88,21 @@ else
     systemctl enable joycond
     systemctl restart joycond
 fi
+
+# A Joy-Con reconnects by paging the robot in short bursts; at BlueZ's default page-scan rate
+# the robot misses them and a woken Joy-Con blinks forever. Fast connectable scans often enough.
+BT_CONF=/etc/bluetooth/main.conf
+if [ -f "$BT_CONF" ] && ! grep -Eq '^[[:space:]]*FastConnectable[[:space:]]*=[[:space:]]*true' "$BT_CONF"; then
+    say "setting FastConnectable = true in $BT_CONF"
+    if grep -Eq '^[[:space:]]*#?[[:space:]]*FastConnectable[[:space:]]*=' "$BT_CONF"; then
+        sed -i -E 's|^[[:space:]]*#?[[:space:]]*FastConnectable[[:space:]]*=.*|FastConnectable = true|' "$BT_CONF"
+    elif grep -q '^\[General\]' "$BT_CONF"; then
+        sed -i '/^\[General\]/a FastConnectable = true' "$BT_CONF"
+    else
+        printf '\n[General]\nFastConnectable = true\n' >> "$BT_CONF"
+    fi
+fi
+btmgmt fast-conn on >/dev/null 2>&1 || true  # now, without restarting bluetoothd
 
 install -m 0644 "$HERE/wonderduck-joycon-setup.service" /etc/systemd/system/
 systemctl daemon-reload

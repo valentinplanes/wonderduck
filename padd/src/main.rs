@@ -67,7 +67,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, ValueEnum};
 use duck_ipc_proto as proto;
 use duck_control::manual_head::HeadStick;
-use gilrs::{Axis, Button, Gilrs, MappingSource};
+use gilrs::{Axis, Button, Gilrs, GilrsBuilder, MappingSource};
 
 mod connection;
 mod control;
@@ -534,7 +534,10 @@ fn main() -> std::process::ExitCode {
     // exactly that question across all five.
     duck_ipc_proto::log_startup_identity!("padd");
 
-    let mut gilrs = match Gilrs::new() {
+    // No rumble anywhere in padd, and gilrs's force-feedback thread otherwise re-uploads an
+    // effect to every rumble-capable pad several times a second: joycond's combined Joy-Con
+    // rejects each one and logs it, hundreds of lines a minute.
+    let mut gilrs = match GilrsBuilder::new().with_force_feedback(false).build() {
         Ok(gilrs) => gilrs,
         Err(e) => {
             tracing::error!(error = %e, "no gamepad subsystem");

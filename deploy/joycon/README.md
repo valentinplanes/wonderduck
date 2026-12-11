@@ -8,6 +8,7 @@ over Bluetooth but produce no input. `install.sh` adds:
 | `hid-nintendo` kernel module | vendored in `hid-nintendo-dkms/` from [nicman23/dkms-hid-nintendo](https://github.com/nicman23/dkms-hid-nintendo) `2712136` | DKMS (`/usr/src/hid-nintendo-<ver>`), so a new kernel rebuilds it, like `deploy/audio/aic3x-dkms` |
 | `joycond` daemon, which combines or releases Joy-Cons | [DanielOgorchock/joycond](https://github.com/DanielOgorchock/joycond) `4fe23ee`, pinned in `install.sh` | built and `make install`ed; file list in `/usr/local/share/joycond/install_manifest.txt` |
 | build packages | `dkms make gcc python-is-python3 git cmake g++ libevdev-dev libudev-dev` | apt, only the missing ones |
+| `FastConnectable = true` | `/etc/bluetooth/main.conf` | a woken Joy-Con pages the robot in short bursts; at the default page-scan rate the robot misses them and the Joy-Con blinks forever |
 | `wonderduck-joycon-setup.service` | this directory | at boot, runs `install.sh --check` and repairs if anything is missing |
 
 ```sh
