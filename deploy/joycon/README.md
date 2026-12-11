@@ -61,6 +61,11 @@ The `[pad]` config is a=sit_toggle, lb=kick_left, rb=kick_right.
 | − (Minus) | Select: initialize to HOME, then toggle the policy on later presses |
 | + (Plus) | Start: a short press initializes and enables the policy and centres the head; hold 3 s to request rest |
 | − and + together | switch between third-person (default) and classic driving; Y/A turn in both |
+
+**Idle life (third-person mode).** Untouched for ~3 s, the duck glances around (a random look
+every 2–6 s, sometimes back to centre; the body does not follow). After 1–2 min untouched it
+yawns: head and neck tip back, beak opens, a drowsy coo, then it settles; again every
+1.5–3.5 min. Any stick or button hands the head straight back.
 | ZR, Home, Capture | unused |
 
 **Single Left Joy-Con, held sideways (stick on the left):**

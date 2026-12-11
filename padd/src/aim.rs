@@ -106,6 +106,14 @@ impl Gaze {
         self.pitch = (self.pitch + expo(up) * PITCH_RATE * dt).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
     }
 
+    /// This gaze moved by `[yaw, pitch]` rad, within the gaze's limits.
+    pub fn offset(self, [yaw, pitch]: [f64; 2]) -> Self {
+        Self {
+            yaw: (self.yaw + yaw).clamp(-YAW_LIMIT, YAW_LIMIT),
+            pitch: (self.pitch + pitch).clamp(PITCH_RANGE.0, PITCH_RANGE.1),
+        }
+    }
+
     /// Hold the gaze still in the world while the trunk turns by `body_turn` rad (left +).
     pub fn counter_turn(&mut self, body_turn: f64) {
         self.yaw = (self.yaw - body_turn).clamp(-YAW_LIMIT, YAW_LIMIT);

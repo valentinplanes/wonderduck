@@ -72,6 +72,7 @@ mod aim;
 mod connection;
 mod control;
 mod head_feedback;
+mod idle;
 mod precision_drive;
 mod precision_input;
 #[cfg(target_os = "linux")]
@@ -619,6 +620,9 @@ fn run_session(
     // Third-person (aim) mode is the default; − and + together switch to classic driving.
     let mut head_drive = true;
     let mut gaze = aim::Gaze::default();
+    let mut idle_life = idle::IdleLife::new(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64),
+    );
     // The trunk heading last tick, to turn the head back by what the body turned (aim mode).
     let mut last_body_yaw: Option<f64> = None;
     let mut head_lead = aim::HeadLead::default();
@@ -1077,6 +1081,13 @@ fn run_session(
         let lt = pad.button_data(Button::LeftTrigger2).map(|d| d.value()).unwrap_or(0.0) as f64;
         let now = Instant::now();
         let mouth = pick_mouth.output(now, lt);
+        // Third-person idle life: glances and the occasional yawn while nobody drives.
+        let idle_out = if head_drive {
+            idle_life.update(activity, period.as_secs_f64())
+        } else {
+            idle_life.update(true, period.as_secs_f64())
+        };
+        let mouth = mouth.max(idle_out.mouth);
         mouth_gesture.update(lt, true, now);
         let press_sound = mouth_gesture.take_press(now, period);
 
@@ -1124,6 +1135,9 @@ fn run_session(
             repeat_sound: mouth_gesture.repeating(now),
         }));
         frame.extend(press_sound.map(proto::Call::RobotSound));
+        if idle_out.sound {
+            frame.push(proto::Call::RobotSound(proto::SoundParams { tag: proto::SoundTag::Coo, hold: None }));
+        }
 
         if head_drive {
             let feedback = head_feedback.get_or_insert_with(|| {
@@ -1144,7 +1158,7 @@ fn run_session(
                 gaze.counter_turn(aim::heading_change(yaw, previous));
             }
             last_body_yaw = body_yaw;
-            frame.push(proto::Call::RobotHead(gaze.head()));
+            frame.push(proto::Call::RobotHead(gaze.offset(idle_out.gaze_offset).head()));
         } else {
             last_body_yaw = None;
             if let Some(offset) = lead_yaw {
