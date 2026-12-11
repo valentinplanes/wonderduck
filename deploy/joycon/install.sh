@@ -1,56 +1,92 @@
-#!/bin/bash
-# Install the hid-nintendo driver and joycond on the robot. Run with sudo. Idempotent.
-set -euo pipefail
+#!/bin/sh
+# Joy-Con support: the hid-nintendo driver (DKMS) and joycond. Run as root. Idempotent:
+# re-run after an update, or let wonderduck-joycon-setup.service do it at boot.
+#
+#   sudo sh deploy/joycon/install.sh           # install / repair
+#   sudo sh deploy/joycon/install.sh --check   # exit 0 if nothing is missing, 1 otherwise
+set -eu
 
-DRIVER_REPO=https://github.com/nicman23/dkms-hid-nintendo
-DRIVER_COMMIT=2712136b19eed75bff01c1a6ffe2a23daf78a7bb
+HERE=$(cd "$(dirname "$0")" && pwd)
+DKMS_DIR="$HERE/hid-nintendo-dkms"
+DKMS_VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' "$DKMS_DIR/dkms.conf")
+DKMS_SRC="/usr/src/hid-nintendo-$DKMS_VER"
 JOYCOND_REPO=https://github.com/DanielOgorchock/joycond
 JOYCOND_COMMIT=4fe23eed61965e951402520d872ab497c8c93703
+JOYCOND_STAMP=/usr/local/share/joycond/REVISION
+# dkms + headers build the driver; python-is-python3 because the 4.19 kernel's build scripts
+# call `python`; the rest builds joycond.
+PKGS="dkms make gcc python-is-python3 git cmake g++ libevdev-dev libudev-dev"
+KVER=$(uname -r)
 
-[ "$(id -u)" -eq 0 ] || { echo "Run with sudo." >&2; exit 1; }
+say()  { printf '==> %s\n' "$*"; }
+die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
 
-kver=$(uname -r)
-ko=/lib/modules/$kver/extra/hid-nintendo.ko
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
-missing=()
-for pkg in libevdev-dev git cmake g++ make; do
-    dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-done
-if [ ${#missing[@]} -gt 0 ]; then
-    apt-get update
-    apt-get install -y "${missing[@]}"
-fi
-
-fetch() {  # fetch REPO COMMIT DIR
-    git init -q "$3"
-    git -C "$3" fetch -q --depth 1 "$1" "$2"
-    git -C "$3" checkout -q FETCH_HEAD
+missing_pkgs() {
+    for p in $PKGS; do dpkg -s "$p" >/dev/null 2>&1 || printf '%s ' "$p"; done
+}
+sources_changed() {
+    for f in dkms.conf Makefile hid-nintendo.c hid-ids.h; do
+        cmp -s "$DKMS_DIR/$f" "$DKMS_SRC/$f" || return 0
+    done
+    return 1
+}
+driver_ok() {
+    ! sources_changed && dkms status "hid-nintendo/$DKMS_VER" -k "$KVER" 2>/dev/null | grep -q installed
+}
+joycond_ok() {
+    [ -x /usr/bin/joycond ] && [ "$(cat "$JOYCOND_STAMP" 2>/dev/null)" = "$JOYCOND_COMMIT" ] \
+        && systemctl is-enabled joycond >/dev/null 2>&1
 }
 
-if [ -f "$ko" ] && [ "$(modinfo -F vermagic "$ko" | awk '{print $1}')" = "$kver" ]; then
-    echo "hid-nintendo already built for $kver"
-else
-    fetch "$DRIVER_REPO" "$DRIVER_COMMIT" "$work/driver"
-    mkdir "$work/mod" "$work/bin"
-    cp "$work/driver/src/hid-nintendo.c" "$work/driver/src/hid-ids.h" "$work/mod/"
-    echo 'obj-m := hid-nintendo.o' > "$work/mod/Makefile"
-    ln -s /usr/bin/python3 "$work/bin/python"  # kernel build scripts call `python`
-    PATH="$work/bin:$PATH" make -C "/lib/modules/$kver/build" M="$work/mod" modules
-    install -D -m 0644 "$work/mod/hid-nintendo.ko" "$ko"
-    depmod -a
+if [ "${1:-}" = --check ]; then
+    [ -z "$(missing_pkgs)" ] && driver_ok && joycond_ok
+    exit
 fi
 
-if command -v joycond >/dev/null; then
-    echo "joycond already installed"
+missing=$(missing_pkgs)
+if [ -n "$missing" ]; then
+    say "installing: $missing"
+    apt-get update -qq || true
+    # shellcheck disable=SC2086  # word-splitting the package list is the point
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing
+fi
+
+if driver_ok; then
+    say "hid-nintendo $DKMS_VER already installed for $KVER"
 else
-    fetch "$JOYCOND_REPO" "$JOYCOND_COMMIT" "$work/joycond"
+    if sources_changed; then
+        say "deploying hid-nintendo DKMS sources to $DKMS_SRC"
+        dkms remove "hid-nintendo/$DKMS_VER" --all >/dev/null 2>&1 || true
+        rm -rf "$DKMS_SRC" && mkdir -p "$DKMS_SRC"
+        cp "$DKMS_DIR"/dkms.conf "$DKMS_DIR"/Makefile "$DKMS_DIR"/hid-nintendo.c "$DKMS_DIR"/hid-ids.h "$DKMS_SRC/"
+    fi
+    # A hand-built copy from before DKMS would shadow the DKMS one.
+    rm -f "/lib/modules/$KVER/extra/hid-nintendo.ko"
+    say "building hid-nintendo via DKMS for $KVER (takes a minute)"
+    dkms install "hid-nintendo/$DKMS_VER" -k "$KVER"
+fi
+
+if joycond_ok; then
+    say "joycond $JOYCOND_COMMIT already installed"
+else
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    say "building joycond $JOYCOND_COMMIT"
+    git init -q "$work/joycond"
+    git -C "$work/joycond" fetch -q --depth 1 "$JOYCOND_REPO" "$JOYCOND_COMMIT"
+    git -C "$work/joycond" checkout -q FETCH_HEAD
     mkdir "$work/joycond/build"
-    (cd "$work/joycond/build" && cmake .. -DCMAKE_BUILD_TYPE=Release && make && make install)
+    (cd "$work/joycond/build" && cmake .. -DCMAKE_BUILD_TYPE=Release >/dev/null && make -s && make -s install)
     install -D -m 0644 "$work/joycond/build/install_manifest.txt" /usr/local/share/joycond/install_manifest.txt
+    echo "$JOYCOND_COMMIT" > "$JOYCOND_STAMP"
+    udevadm control --reload
+    systemctl daemon-reload
+    systemctl enable joycond
+    systemctl restart joycond
 fi
 
-udevadm control --reload
-systemctl enable --now joycond
-echo "Done. Pair with: python3 scripts/joycon.py pair"
+install -m 0644 "$HERE/wonderduck-joycon-setup.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable wonderduck-joycon-setup.service >/dev/null 2>&1
+say "Joy-Con support ready. Pair with: python3 scripts/joycon.py pair"

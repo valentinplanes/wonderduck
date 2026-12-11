@@ -1,20 +1,23 @@
 # Joy-Con support
 
 The robot's Rockchip 4.19 kernel has no `hid-nintendo` driver, so Joy-Cons pair
-over Bluetooth but produce no input. `install.sh` adds two things, both built
-from pinned commits:
+over Bluetooth but produce no input. `install.sh` adds:
 
-| What | Source | Installed to |
+| What | Source | How |
 | --- | --- | --- |
-| `hid-nintendo` kernel module | [nicman23/dkms-hid-nintendo](https://github.com/nicman23/dkms-hid-nintendo) `2712136b19eed75bff01c1a6ffe2a23daf78a7bb` | `/lib/modules/$(uname -r)/extra/hid-nintendo.ko` |
-| `joycond` daemon, which combines or releases Joy-Cons | [DanielOgorchock/joycond](https://github.com/DanielOgorchock/joycond) `4fe23eed61965e951402520d872ab497c8c93703` | `make install` (list kept in `/usr/local/share/joycond/install_manifest.txt`) |
+| `hid-nintendo` kernel module | vendored in `hid-nintendo-dkms/` from [nicman23/dkms-hid-nintendo](https://github.com/nicman23/dkms-hid-nintendo) `2712136` | DKMS (`/usr/src/hid-nintendo-<ver>`), so a new kernel rebuilds it, like `deploy/audio/aic3x-dkms` |
+| `joycond` daemon, which combines or releases Joy-Cons | [DanielOgorchock/joycond](https://github.com/DanielOgorchock/joycond) `4fe23ee`, pinned in `install.sh` | built and `make install`ed; file list in `/usr/local/share/joycond/install_manifest.txt` |
+| build packages | `dkms make gcc python-is-python3 git cmake g++ libevdev-dev libudev-dev` | apt, only the missing ones |
+| `wonderduck-joycon-setup.service` | this directory | at boot, runs `install.sh --check` and repairs if anything is missing |
 
 ```sh
-sudo deploy/joycon/install.sh
+sudo sh deploy/joycon/install.sh           # install or repair; safe to re-run after any update
+sudo sh deploy/joycon/install.sh --check   # exit 0 when nothing is missing
 ```
 
-The script is idempotent. It skips the module build when the installed `.ko`
-already matches the running kernel, and it skips joycond when joycond is already installed.
+Bumping the vendored driver sources (or `PACKAGE_VERSION`) redeploys the DKMS module; bumping
+`JOYCOND_COMMIT` rebuilds joycond. Hiwonder's signed runtime updates don't install packages or
+kernel modules, so the boot service is what puts Joy-Con support back after one of them.
 
 ## Pairing
 
@@ -80,9 +83,10 @@ No mouth, no right stick.
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now joycond
+sudo systemctl disable --now wonderduck-joycon-setup joycond
+sudo rm /etc/systemd/system/wonderduck-joycon-setup.service
 sudo xargs -d '\n' rm -f < /usr/local/share/joycond/install_manifest.txt
 sudo rm -rf /usr/local/share/joycond
-sudo rm /lib/modules/$(uname -r)/extra/hid-nintendo.ko
-sudo depmod -a
+sudo dkms remove hid-nintendo/3.2-2712136 --all
+sudo rm -rf /usr/src/hid-nintendo-3.2-2712136
 ```
