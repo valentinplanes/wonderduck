@@ -98,5 +98,7 @@ sudo rm -rf /usr/src/hid-nintendo-3.2-2712136
 `scripts/joycon.py watchdog` as root. A Joy-Con streams 60–130 HID reports a second even
 untouched, so when one sends none in three 1 s windows (5 s apart) while BlueZ still shows it
 connected, the watchdog disconnects and reconnects it and logs a JSON line to the journal.
-After a reconnect joycond needs the pairing gesture again (ZL+ZR for dual). Logs:
+It handles one Joy-Con at a time and never disconnects one while another is offline: joycond
+keeps the dual pad while one half reconnects, but dissolves it once both are gone. A Joy-Con
+the host disconnects often sleeps; press any button on it and it rejoins the dual pad. Logs:
 `journalctl -u wonderduck-joycon-watchdog`.

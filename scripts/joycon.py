@@ -336,11 +336,32 @@ def watchdog(interval=5.0, window=1.0, strikes_needed=3):
     strikes = {}
     while True:
         strikes = update_strikes(strikes, _count_reports(hidraw_joycons(), window))
-        for mac in [m for m, n in strikes.items() if n >= strikes_needed]:
+        mac = pick_reconnect(strikes, strikes_needed, _offline_joycons())
+        if mac:
             ok, error = _reconnect(mac)
             print(json.dumps({"watchdog": "reconnect", "address": mac, "ok": ok, "error": error}), flush=True)
             strikes.pop(mac)
         time.sleep(interval)
+
+
+def pick_reconnect(strikes, strikes_needed, offline):
+    """One stalled Joy-Con to reconnect, or None.
+
+    joycond keeps a dual pad while one half reconnects but dissolves it once both are gone,
+    and a Joy-Con the host disconnects often sleeps until a button is pressed. So never
+    disconnect one while another paired Joy-Con is still offline.
+    """
+    if offline:
+        return None
+    due = sorted(m for m, n in strikes.items() if n >= strikes_needed)
+    return due[0] if due else None
+
+
+def _offline_joycons():
+    _, _, om = _bluez()
+    return [str(p.get("Address")) for i in om.GetManagedObjects().values()
+            if (p := i.get(DEVICE)) and str(p.get("Name", "")) in NAMES
+            and bool(p.get("Paired")) and not bool(p.get("Connected"))]
 
 
 def main(argv=None):
