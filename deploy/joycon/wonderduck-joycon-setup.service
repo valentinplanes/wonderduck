@@ -1,0 +1,17 @@
+# Re-run the Joy-Con installer at boot when anything is missing (a package removed, a new
+# kernel without the module, a bumped joycond pin). The check takes well under a second; the
+# repair needs the network for apt and git, and failing here leaves the robot booting normally.
+[Unit]
+Description=Keep Joy-Con support (hid-nintendo, joycond) installed
+Wants=network-online.target
+After=network-online.target dkms.service
+ConditionPathExists=/home/wonderduck/wonderduck/deploy/joycon/install.sh
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c '! /bin/sh /home/wonderduck/wonderduck/deploy/joycon/install.sh --check'
+ExecStart=/bin/sh /home/wonderduck/wonderduck/deploy/joycon/install.sh
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

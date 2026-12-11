@@ -25,7 +25,7 @@
 //! D-pad           forward / back / strafe at 0.15 m/s while held
 //! Left stick      forward / back / strafe
 //! Right stick     turn left / right
-//! In head drive   left stick walks and turns, right stick adjusts HX pitch and yaw
+//! In head drive   left stick walks and strafes, right stick adjusts HX pitch and yaw, X / B turn
 //! Select          initialize to HOME, then toggle the policy on later releases
 //! Start           short press initializes and enables the policy, and centers the head on HX
 //! Start, 3 s      request rest
@@ -66,12 +66,13 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use duck_ipc_proto as proto;
-use duck_control::manual_head::HeadStick;
-use gilrs::{Axis, Button, Gilrs, MappingSource};
+use gilrs::{Axis, Button, Gilrs, GilrsBuilder, MappingSource};
 
+mod aim;
 mod connection;
 mod control;
 mod head_feedback;
+mod idle;
 mod precision_drive;
 mod precision_input;
 #[cfg(target_os = "linux")]
@@ -169,6 +170,10 @@ struct Args {
     /// and without this the robot creeps. The prototype's value.
     #[arg(long, default_value_t = 0.1)]
     deadzone: f64,
+
+    /// Head drive as a third-person aim mode: how the body follows the head.
+    #[command(flatten)]
+    aim: aim::AimParams,
 
     /// Recognize short stick gestures as precision movements and delay long gestures.
     #[arg(long)]
@@ -323,38 +328,49 @@ fn read_bindings(
     }
 }
 
-fn head_stick_axes(x: f64, y: f64, deadzone: f64) -> [f64; 2] {
-    let axis = usize::from(y.abs() > x.abs());
-    let deflection = [x, y][axis] / x.hypot(y).max(1.0);
-    let mut axes = [0.0; 2];
-    if deflection.abs() > deadzone {
-        axes[axis] = deflection.signum() * (deflection.abs() - deadzone) / (1.0 - deadzone);
+/// Both right-stick axes at once with a radial deadzone, for the gaze (`aim::Gaze` adds expo).
+fn gaze_stick_axes(x: f64, y: f64, deadzone: f64) -> [f64; 2] {
+    let magnitude = x.hypot(y);
+    if magnitude <= deadzone {
+        return [0.0; 2];
     }
-    axes
+    let scaled = ((magnitude.min(1.0) - deadzone) / (1.0 - deadzone)) / magnitude;
+    [x * scaled, y * scaled]
 }
 
 #[cfg(test)]
-mod head_drive_tests {
-    use super::head_stick_axes;
-
-    #[test]
-    fn hx_head_stick_uses_the_dominant_direction_and_rescales_the_deadzone() {
-        assert_eq!(head_stick_axes(0.1, -0.1, 0.1), [0.0, 0.0]);
-        assert_eq!(head_stick_axes(-1.0, 0.0, 0.1), [-1.0, 0.0]);
-        assert_eq!(head_stick_axes(0.0, 1.0, 0.1), [0.0, 1.0]);
-        let [yaw, pitch] = head_stick_axes(0.3, -0.55, 0.1);
-        assert_eq!(yaw, 0.0);
-        assert!((pitch + 0.5).abs() < 1e-9);
-        let [yaw, pitch] = head_stick_axes(1.0, 1.0, 0.1);
-        assert!((0.0..1.0).contains(&yaw));
-        assert_eq!(pitch, 0.0);
-    }
+#[test]
+fn gaze_stick_keeps_both_axes_and_rescales_the_deadzone() {
+    assert_eq!(gaze_stick_axes(0.05, -0.05, 0.1), [0.0, 0.0]);
+    assert_eq!(gaze_stick_axes(-1.0, 0.0, 0.1), [-1.0, 0.0]);
+    let [x, y] = gaze_stick_axes(0.7, 0.7, 0.1);
+    assert!(x > 0.6 && (x - y).abs() < 1e-12);
 }
+
 
 /// When the config was last written, for spotting a change. `None` for a file that is not there,
 /// which is a real state and compares equal to itself.
 fn config_mtime(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// A raw Joy-Con that `joycond` holds: grabbed and chmod 0600 until the pairing gesture, and
+/// again for both halves once they are combined into `Nintendo Switch Combined Joy-Cons`. It
+/// never sends an event, so driving from it would leave the robot on a dead pad while the
+/// usable one (released single, or the combined pad) sits further down the list.
+#[cfg(target_os = "linux")]
+fn held_by_joycond(pad: &gilrs::Gamepad) -> bool {
+    use gilrs::LinuxGamepadExt;
+    use std::os::unix::fs::PermissionsExt;
+    let name = pad.os_name();
+    name.starts_with("Nintendo Switch ")
+        && name.ends_with(" Joy-Con")
+        && std::fs::metadata(pad.devpath()).is_ok_and(|meta| meta.permissions().mode() & 0o077 == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_by_joycond(_: &gilrs::Gamepad) -> bool {
+    false
 }
 
 fn is_active_button(button: Button) -> bool {
@@ -515,7 +531,10 @@ fn main() -> std::process::ExitCode {
     // exactly that question across all five.
     duck_ipc_proto::log_startup_identity!("padd");
 
-    let mut gilrs = match Gilrs::new() {
+    // No rumble anywhere in padd, and gilrs's force-feedback thread otherwise re-uploads an
+    // effect to every rumble-capable pad several times a second: joycond's combined Joy-Con
+    // rejects each one and logs it, hundreds of lines a minute.
+    let mut gilrs = match GilrsBuilder::new().with_force_feedback(false).build() {
         Ok(gilrs) => gilrs,
         Err(e) => {
             tracing::error!(error = %e, "no gamepad subsystem");
@@ -598,9 +617,18 @@ fn run_session(
     let mut driving = false;
     let mut active_pad_id = None;
     let mut start = control::StartControls::default();
-    let mut head_drive = false;
-    let mut head_stick = HeadStick::default();
-    let mut head_feedback = None;
+    // Third-person (aim) mode is the default; − and + together switch to classic driving.
+    let mut head_drive = true;
+    let mut gaze = aim::Gaze::default();
+    let mut idle_life = idle::IdleLife::new(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64),
+    );
+    // The trunk heading last tick, to turn the head back by what the body turned (aim mode).
+    let mut last_body_yaw: Option<f64> = None;
+    // Whether padd asked the body to turn last tick; only then is the gaze counter-turned.
+    let mut follow_turning = false;
+    let mut head_lead = aim::HeadLead::default();
+    let mut head_feedback: Option<head_feedback::HeadFeedback> = None;
     let mut center_sticks = false;
     let mut rest_rearm_required = false;
     let mut pick_mouth = PickMouth::default();
@@ -666,7 +694,7 @@ fn run_session(
         let pad_id = if driving {
             active_pad_id
         } else {
-            gilrs.gamepads().next().map(|(id, _)| id)
+            gilrs.gamepads().find(|(_, pad)| !held_by_joycond(pad)).map(|(id, _)| id)
         };
         // Which bindable buttons went down this tick, by their config name. A list rather than
         // a flag apiece, because what each one runs is config now and this loop no longer knows.
@@ -712,6 +740,8 @@ fn run_session(
         let Some(pad) = pad_id
             .filter(|_| !pad_disconnected)
             .and_then(|id| gilrs.connected_gamepad(id))
+            // A Joy-Con joycond takes back (single → dual) goes silent without disconnecting.
+            .filter(|pad| !held_by_joycond(pad))
         else {
             // A lost pad must cancel a pending short command immediately.
             //
@@ -755,7 +785,7 @@ fn run_session(
             }
             start = control::StartControls::default();
             head_feedback = None;
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             buttons_were_driving = false;
             rest_rearm_required = false;
             if let Some(tap) = tap.as_ref() {
@@ -828,7 +858,7 @@ fn run_session(
             }
         }
         if suppress_motion || (rest_rearm_required && !pad_neutral(&pad, args.deadzone, head_drive, r2)) {
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             #[cfg(target_os = "linux")]
             ps3_idle.poll(gilrs, tick, args.deadzone, (r2 > 0).then_some(pad.id()), idle_timeout);
             if let Some(precision) = precision.as_mut() {
@@ -874,7 +904,7 @@ fn run_session(
                     gate.acquired(&result, requested_at);
                     if gate.driving() {
                         continuous = Continuous::default();
-                        head_stick = HeadStick::default();
+                        gaze = aim::Gaze::default();
                     } else {
                         tracing::info!(reason = ?result.reason, "gamepad control unavailable");
                     }
@@ -890,7 +920,7 @@ fn run_session(
             return std::process::ExitCode::FAILURE;
         }
         if !gate.driving() {
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             pick_mouth.cancel();
             mouth_gesture.cancel();
             if let Some(precision) = precision.as_mut() {
@@ -930,7 +960,7 @@ fn run_session(
             }
             head_drive = !head_drive;
             head_feedback = None;
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             center_sticks = true;
             tracing::info!(head_drive, "Select and Start — gamepad mode switched");
         }
@@ -978,7 +1008,7 @@ fn run_session(
         if center_head {
             match control::call(&mut stream, &mut next_id, proto::HumanControlAction::CenterHead) {
                 Ok(result) if result.accepted => {
-                    head_stick = HeadStick::default();
+                    gaze = aim::Gaze::default();
                     center_sticks = true;
                 }
                 Ok(result) => tracing::debug!(reason = ?result.reason, "head centering refused"),
@@ -1039,16 +1069,34 @@ fn run_session(
             center_sticks = false;
         }
         let [left_y, left_x, right_x, _] = if center_sticks { [0.0; 4] } else { axes };
-        let (strafe, turn) = if head_drive {
-            (0.0, left_x)
-        } else {
-            (left_x, right_x)
+        // Head drive is an aim mode (see `aim`): the right stick is the head, the left stick
+        // moves relative to where the head looks, and the body turns round to face it. Without
+        // head feedback it falls back to plain translation; X/B (Joy-Con Y/A) still turn.
+        let head_yaw = head_drive.then_some(gaze.yaw);
+        let (left_y, strafe, turn) = match head_yaw {
+            Some(yaw) => {
+                // The body follows the gaze only while the player is steering: an untouched pad
+                // must never walk the robot, and an idle follow loop (body turns, gaze
+                // counter-turns, gait lags) oscillates.
+                let steering = raw_axes.iter().any(|v| f64::from(*v).abs() > args.deadzone);
+                let (forward, strafe, follow) = aim::drive(left_y, left_x, yaw, &args.aim);
+                (forward, strafe, if steering { follow } else { 0.0 })
+            }
+            None if head_drive => (left_y, left_x, 0.0),
+            None => (left_y, left_x, right_x),
         };
 
         // An accepted pick opens and closes the mouth; L2 can take over manually.
         let lt = pad.button_data(Button::LeftTrigger2).map(|d| d.value()).unwrap_or(0.0) as f64;
         let now = Instant::now();
         let mouth = pick_mouth.output(now, lt);
+        // Third-person idle life: glances and the occasional yawn while nobody drives.
+        let idle_out = if head_drive {
+            idle_life.update(activity, period.as_secs_f64())
+        } else {
+            idle_life.update(true, period.as_secs_f64())
+        };
+        let mouth = mouth.max(idle_out.mouth);
         mouth_gesture.update(lt, true, now);
         let press_sound = mouth_gesture.take_press(now, period);
 
@@ -1073,33 +1121,68 @@ fn run_session(
         }
         buttons_were_driving = buttons_driving;
 
+        // Outside head drive, a turn is led by the head: it swings toward the turn first and the
+        // body's turn ramps in behind it (see `aim::HeadLead`).
+        let (lead_yaw, lead_gate) = if head_drive {
+            head_lead = aim::HeadLead::default();
+            (None, 1.0)
+        } else {
+            let lead_turn = if digital.turn_left || digital.turn_right {
+                f64::from(i8::from(digital.turn_right) - i8::from(digital.turn_left))
+            } else {
+                turn
+            };
+            head_lead.update(lead_turn, period.as_secs_f64())
+        };
+
         frame.clear();
-        frame.push(proto::Call::RobotMove(digital.apply(
-            limits.walk(left_y, strafe, turn),
-            &walk_drive,
-        )));
+        follow_turning = head_drive && turn != 0.0;
+        let mut movement = digital.apply(limits.walk(left_y, strafe, turn), &walk_drive);
+        movement.vyaw *= lead_gate;
+        frame.push(proto::Call::RobotMove(movement));
         frame.push(proto::Call::RobotMouth(proto::MouthParams {
             open: mouth,
             repeat_sound: mouth_gesture.repeating(now),
         }));
         frame.extend(press_sound.map(proto::Call::RobotSound));
+        if idle_out.sound {
+            frame.push(proto::Call::RobotSound(proto::SoundParams { tag: proto::SoundTag::Coo, hold: None }));
+        }
 
         if head_drive {
             let feedback = head_feedback.get_or_insert_with(|| {
                 head_feedback::HeadFeedback::start(args.socket.clone())
             });
-            let axes = if center_sticks {
+            let stick = if center_sticks {
                 [0.0; 2]
             } else {
                 let [_, _, x, y] = raw_axes;
-                head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
+                gaze_stick_axes(f64::from(x), f64::from(y), args.deadzone)
             };
-            head_stick.update(axes, feedback.position(now), now);
-            if let Some(raw_position) = head_stick.raw_position() {
-                frame.push(proto::Call::RobotHead(proto::HeadParams {
-                    raw_position: Some(raw_position),
-                    ..Default::default()
-                }));
+            gaze.steer(stick, period.as_secs_f64());
+            // Hold the gaze in the world: whatever the trunk turned since last tick, the gaze
+            // turns back. Measured (IMU), not commanded, so a robot that is not walking does not
+            // see its head drift home.
+            let body_yaw = feedback.body_quat(now).map(aim::body_yaw);
+            // Only while padd itself turns the body: IMU drift, or the robot being handled,
+            // must not swing the gaze (and with it, the body).
+            if let (true, Some(yaw), Some(previous)) = (follow_turning, body_yaw, last_body_yaw) {
+                gaze.counter_turn(aim::heading_change(yaw, previous));
+            }
+            last_body_yaw = body_yaw;
+            frame.push(proto::Call::RobotHead(gaze.offset(idle_out.gaze_offset).head()));
+        } else {
+            last_body_yaw = None;
+            if let Some(offset) = lead_yaw {
+                let feedback = head_feedback.get_or_insert_with(|| {
+                    head_feedback::HeadFeedback::start(args.socket.clone())
+                });
+                if let Some([pitch, _]) = feedback.position(now) {
+                    frame.push(proto::Call::RobotHead(proto::HeadParams {
+                        raw_position: Some(aim::lead_head_position(pitch, offset)),
+                        ..Default::default()
+                    }));
+                }
             }
         }
         frame.push(proto::Call::RobotAccessoryTrigger(proto::AccessoryTriggerParams { pressure: r2 }));
@@ -1108,7 +1191,8 @@ fn run_session(
         let mut force_frame = mode_changed;
         // Fixed-speed buttons are held commands, not precision gestures. Cancel any outstanding
         // gesture on entry and bypass the gesture scheduler while a movement button is held.
-        if let Some(precision) = precision.as_mut().filter(|_| !buttons_driving) {
+        // Aim mode turns on its own; its follow turn is not a stick gesture.
+        if let Some(precision) = precision.as_mut().filter(|_| !buttons_driving && head_yaw.is_none()) {
             let axes = [left_y, -strafe, -turn];
             if precision.awaiting_completion && axes.iter().any(|axis| *axis != 0.0) {
                 if let Err(error) = maintain_control(&mut stream, &mut next_id, &mut gate) {

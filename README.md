@@ -13,7 +13,7 @@
 [![RL Stack](https://img.shields.io/badge/RL-MuJoCo%20Warp%20%2B%20PPO-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
 [![Online Simulator](https://img.shields.io/badge/Browser%20Sim-Try%20Live%20Demo-brightgreen.svg)](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)
 
-[**Try Browser Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Buy on Hiwonder**](https://www.hiwonder.com/products/wonderduck) · [**Buy on Amazon**](https://www.amazon.com/dp/B0HT3L5KDB) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Watch Launch Video**](https://www.youtube.com/watch?v=tiY8MkiwefY) · [**Community Forum**](https://forum.hiwonder.com/)
+[**Try Browser Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Buy on Hiwonder**](https://www.hiwonder.com/products/wonderduck) · [**Buy on Amazon**](https://www.amazon.com/dp/B0HT3L5KDB) · [**User Manual**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/docs/1.%20WonderDuck%20User%20Manual.html) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Watch Launch Video**](https://www.youtube.com/watch?v=tiY8MkiwefY) · [**Community Forum**](https://forum.hiwonder.com/)
 
 **English** | [简体中文](README_zh.md)
 
@@ -109,8 +109,6 @@ WonderDuck is getting new ways to move, play, and interact. Two exciting upgrade
 
 - **PS3 Controller Support** — Take control with a PS3 gamepad for a more flexible and engaging remote-control experience.
 - **Wing Expansion Kit** — Give WonderDuck a new look with servo-driven wings, adding more movement possibilities and playful interactions.
-
-> **December 10 — Get a First Look at the New Upgrades. Stay Tuned!**
 
 ---
 
@@ -228,6 +226,7 @@ flowchart LR
 
 ### Documentation, Community & Software
 
+- **WonderDuck User Manual**: [1. WonderDuck User Manual](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/docs/1.%20WonderDuck%20User%20Manual.html)
 - **Official Wiki / Tutorials**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
 - **Community Forum**: https://forum.hiwonder.com/
 - **WonderRL Desktop App** (Visual RL Training, Post-Training Simulation Validation & Export):
@@ -258,7 +257,7 @@ This Rust workspace contains the robot's onboard services, hardware drivers, and
 - [ ] Autonomous pickup
 - [ ] Roller-skating mode
 - [ ] Unlock more motions
-- [ ] Advanced edition with movable wings and a PS3 controller, planned for December 10
+- [ ] Advanced edition with movable wings and a PS3 controller
 - [ ] Large AI model integration
 
 ---
