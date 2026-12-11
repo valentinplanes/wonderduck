@@ -25,7 +25,7 @@
 //! D-pad           forward / back / strafe at 0.15 m/s while held
 //! Left stick      forward / back / strafe
 //! Right stick     turn left / right
-//! In head drive   left stick walks and turns, right stick adjusts HX pitch and yaw
+//! In head drive   left stick walks and strafes, right stick adjusts HX pitch and yaw, X / B turn
 //! Select          initialize to HOME, then toggle the policy on later releases
 //! Start           short press initializes and enables the policy, and centers the head on HX
 //! Start, 3 s      request rest
@@ -1063,8 +1063,10 @@ fn run_session(
             center_sticks = false;
         }
         let [left_y, left_x, right_x, _] = if center_sticks { [0.0; 4] } else { axes };
+        // In head drive the right stick is the head, so the left stick keeps both translations
+        // (forward/back and strafe) and turning moves to the turn buttons (X/B, Joy-Con Y/A).
         let (strafe, turn) = if head_drive {
-            (0.0, left_x)
+            (left_x, 0.0)
         } else {
             (left_x, right_x)
         };
