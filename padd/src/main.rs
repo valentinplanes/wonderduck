@@ -69,6 +69,7 @@ use duck_ipc_proto as proto;
 use duck_control::manual_head::HeadStick;
 use gilrs::{Axis, Button, Gilrs, GilrsBuilder, MappingSource};
 
+mod aim;
 mod connection;
 mod control;
 mod head_feedback;
@@ -169,6 +170,10 @@ struct Args {
     /// and without this the robot creeps. The prototype's value.
     #[arg(long, default_value_t = 0.1)]
     deadzone: f64,
+
+    /// Head drive as a third-person aim mode: how the body follows the head.
+    #[command(flatten)]
+    aim: aim::AimParams,
 
     /// Recognize short stick gestures as precision movements and delay long gestures.
     #[arg(long)]
@@ -622,7 +627,9 @@ fn run_session(
     let mut start = control::StartControls::default();
     let mut head_drive = false;
     let mut head_stick = HeadStick::default();
-    let mut head_feedback = None;
+    // The trunk heading last tick, to turn the head back by what the body turned (aim mode).
+    let mut last_body_yaw: Option<f64> = None;
+    let mut head_feedback: Option<head_feedback::HeadFeedback> = None;
     let mut center_sticks = false;
     let mut rest_rearm_required = false;
     let mut pick_mouth = PickMouth::default();
@@ -1063,12 +1070,19 @@ fn run_session(
             center_sticks = false;
         }
         let [left_y, left_x, right_x, _] = if center_sticks { [0.0; 4] } else { axes };
-        // In head drive the right stick is the head, so the left stick keeps both translations
-        // (forward/back and strafe) and turning moves to the turn buttons (X/B, Joy-Con Y/A).
-        let (strafe, turn) = if head_drive {
-            (left_x, 0.0)
-        } else {
-            (left_x, right_x)
+        // Head drive is an aim mode (see `aim`): the right stick is the head, the left stick
+        // moves relative to where the head looks, and the body turns round to face it. Without
+        // head feedback it falls back to plain translation; X/B (Joy-Con Y/A) still turn.
+        let head_yaw = head_drive
+            .then(|| {
+                let measured = head_feedback.as_ref().and_then(|f| f.position(Instant::now()));
+                head_stick.raw_position().or(measured).map(|[_, yaw]| aim::head_yaw(f64::from(yaw)))
+            })
+            .flatten();
+        let (left_y, strafe, turn) = match head_yaw {
+            Some(yaw) => aim::drive(left_y, left_x, yaw, &args.aim),
+            None if head_drive => (left_y, left_x, 0.0),
+            None => (left_y, left_x, right_x),
         };
 
         // An accepted pick opens and closes the mouth; L2 can take over manually.
@@ -1121,12 +1135,25 @@ fn run_session(
                 head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
             };
             head_stick.update(axes, feedback.position(now), now);
+            // Hold the gaze in the world: whatever the trunk turned since last tick, the head
+            // turns back. Measured (IMU), not commanded, so a robot that is not walking does not
+            // see its head drift home.
+            let body_yaw = feedback.body_quat(now).map(aim::body_yaw);
+            if let (Some(yaw), Some(previous)) = (body_yaw, last_body_yaw) {
+                head_stick.shift_yaw(
+                    aim::yaw_counts(-aim::heading_change(yaw, previous)),
+                    feedback.position(now),
+                );
+            }
+            last_body_yaw = body_yaw;
             if let Some(raw_position) = head_stick.raw_position() {
                 frame.push(proto::Call::RobotHead(proto::HeadParams {
                     raw_position: Some(raw_position),
                     ..Default::default()
                 }));
             }
+        } else {
+            last_body_yaw = None;
         }
         frame.push(proto::Call::RobotAccessoryTrigger(proto::AccessoryTriggerParams { pressure: r2 }));
 
@@ -1134,7 +1161,8 @@ fn run_session(
         let mut force_frame = mode_changed;
         // Fixed-speed buttons are held commands, not precision gestures. Cancel any outstanding
         // gesture on entry and bypass the gesture scheduler while a movement button is held.
-        if let Some(precision) = precision.as_mut().filter(|_| !buttons_driving) {
+        // Aim mode turns on its own; its follow turn is not a stick gesture.
+        if let Some(precision) = precision.as_mut().filter(|_| !buttons_driving && head_yaw.is_none()) {
             let axes = [left_y, -strafe, -turn];
             if precision.awaiting_completion && axes.iter().any(|axis| *axis != 0.0) {
                 if let Err(error) = maintain_control(&mut stream, &mut next_id, &mut gate) {

@@ -56,11 +56,11 @@ The `[pad]` config is a=sit_toggle, lb=kick_left, rb=kick_right.
 | R | right kick |
 | ZL | mouth opens while held |
 | D-pad arrows | forward / back / strafe at 0.15 m/s while held |
-| Left stick | walk and strafe (also in head mode) |
-| Right stick | turn; in head mode, moves the head |
+| Left stick | walk and strafe; in head mode, relative to where the head looks |
+| Right stick | turn; in head mode, aims the head and the body turns to face it |
 | − (Minus) | Select: initialize to HOME, then toggle the policy on later presses |
 | + (Plus) | Start: a short press initializes and enables the policy and centres the head; hold 3 s to request rest |
-| − and + together | toggle head mode (left stick walks and strafes, right stick moves the head, Y/A turn) |
+| − and + together | toggle head (aim) mode: third-person strafe/aim, the head is the camera; Y/A still turn |
 | ZR, Home, Capture | unused |
 
 **Single Left Joy-Con, held sideways (stick on the left):**
