@@ -61,13 +61,49 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(self.run_for(state(loads={5: -7.3}, errors={5: 0.03}), 60))
         self.assertIsNone(self.run_for(state(loads={5: 1.0}, errors={5: 0.2}), 60))
 
+    def test_mouth_gripping_is_not_a_stall_but_heat_still_counts(self):
+        self.assertIsNone(self.run_for(state(loads={9: 9.0}, errors={9: 0.3}), 60))
+        self.assertIn('mouth', self.run_for(state(temps={9: 85.0}), 15))
+
+    def test_refused_cut_does_not_arm_the_rearm_window(self):
+        hot = state(temps={5: 91.0})
+        self.assertIsNotNone(self.run_for(hot, 15))
+        # cut refused: no tripped() call, so the very next frame asks again
+        self.assertIsNotNone(self.g.update(hot, 15.2))
+
     def test_rearm_window_then_trips_again(self):
         hot = state(temps={6: 95.0})
         first = self.run_for(hot, 20)
         self.assertIsNotNone(first)
+        self.g.tripped(10.0)
         tripped_at = self.g.last_trip
         self.assertIsNone(self.run_for(hot, 25, start=tripped_at + 0.2))
         self.assertIsNotNone(self.run_for(hot, 20, start=tripped_at + 30))
+
+    def test_cut_rests_upright_robot_and_escalates_on_refusal(self):
+        calls = []
+
+        def answer(results):
+            def call(method, timeout):
+                calls.append(method)
+                return results[method]
+            return call
+
+        up = dict(safety=dict(gravity=[0.0, 0.05, -0.99]))
+        flat = dict(safety=dict(gravity=[-1.0, 0.06, -0.05]))
+        ok = {'accepted': True}
+        no = {'accepted': False, 'reason': 'maintenance'}
+
+        self.assertEqual(guard_mod.cut_torque('x', up, False, False,
+                         answer({'robot.rest': ok})), 'robot.rest')
+        self.assertEqual(guard_mod.cut_torque('x', flat, False, False,
+                         answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
+        self.assertEqual(guard_mod.cut_torque('x', up, False, True,
+                         answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
+        calls.clear()
+        self.assertIsNone(guard_mod.cut_torque('x', up, False, False, answer(
+            {'robot.rest': no, 'robot.emergencyRelax': no, 'robot.relax': no})))
+        self.assertEqual(calls, ['robot.rest', 'robot.emergencyRelax', 'robot.relax'])
 
     def test_settings_overrides_are_strict(self):
         with tempfile.TemporaryDirectory() as tmp:

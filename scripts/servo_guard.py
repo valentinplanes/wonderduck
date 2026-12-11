@@ -5,7 +5,8 @@ robotd sets every servo's own over-temperature limit to 120 °C and never acts o
 the temperatures it reads, so a joint pushing against the floor or a table can
 cook itself for minutes while the robot "holds" its pose. This guard watches the
 robotd state stream and calls `robot.emergencyRelax` (the verified torque cut)
-when either rule holds for long enough:
+when either rule holds for long enough (an upright robot is first sat down
+with `robot.rest`; a lying one, or one a rest did not fix, gets the cut):
 
 * hot:   a servo at or above `trip_c` for `hot_s` seconds;
 * stall: a servo with |load| >= `stall_load_pct`, tracking error >=
@@ -106,7 +107,9 @@ class Guard:
             load = servo.get('load_percent')
             error = (abs(targets[i] - joints[i])
                      if i < len(targets) and i < len(joints) else 0.0)
-            stalled = (isinstance(load, (int, float))
+            # The mouth stalls by design when it grips an object; only heat guards it.
+            stalled = (name != 'mouth'
+                       and isinstance(load, (int, float))
                        and abs(load) >= self.s['stall_load_pct']
                        and error >= self.s['stall_error_rad']
                        and not servo.get('moving'))
@@ -122,12 +125,19 @@ class Guard:
             return None
         if self.last_trip is not None and now - self.last_trip < self.s['rearm_s']:
             return None
+        return reason
+
+    def tripped(self, now):
+        """Call once the torque cut is confirmed. A joint still hot afterwards
+        must stay hot for another full window before the next trip."""
         self.last_trip = now
-        # Start the clocks again: a joint that is still hot after the cut must
-        # stay hot for another full window before the next trip.
         self.hot_since.clear()
         self.stall_since.clear()
-        return reason
+
+
+def upright(state):
+    gravity = (state.get('safety') or {}).get('gravity') or []
+    return len(gravity) == 3 and abs(gravity[2]) >= 0.8
 
 
 def rpc(method, params=None, timeout=30.0, path=SOCKET_PATH):
@@ -179,17 +189,32 @@ def frames(hz, path=SOCKET_PATH):
                     yield message.get('params') or {}
 
 
-def cut_torque(reason, dry_run):
+def accepted(result):
+    return isinstance(result, dict) and result.get('accepted') is True
+
+
+def cut_torque(reason, state, dry_run, rested_recently, call=None):
+    """Sit an upright robot down (robot.rest); otherwise, or if that is refused or
+    already failed to help, cut torque on the spot. Returns True once robotd
+    accepted one of them. robotd answers refusals as {"accepted": false}."""
+    call = call or rpc
+    plan = ['robot.emergencyRelax', 'robot.relax']
+    if upright(state) and not rested_recently:
+        plan.insert(0, 'robot.rest')
     if dry_run:
-        logging.warning('DRY RUN, would cut torque: %s', reason)
-        return
-    logging.error('cutting joint torque: %s', reason)
-    try:
-        result = rpc('robot.emergencyRelax')
-    except (OSError, RuntimeError, ValueError) as error:
-        logging.error('emergencyRelax failed (%s); falling back to robot.relax', error)
-        result = rpc('robot.relax', timeout=5)
-    logging.warning('robotd answered: %s', json.dumps(result, ensure_ascii=False))
+        logging.warning('DRY RUN, would call %s: %s', plan[0], reason)
+        return True
+    logging.error('servo protection (%s): %s', plan[0], reason)
+    for method in plan:
+        try:
+            result = call(method, timeout=30 if method == 'robot.emergencyRelax' else 5)
+        except (OSError, RuntimeError, ValueError) as error:
+            result = {'error': str(error)}
+        if accepted(result):
+            logging.warning('%s accepted', method)
+            return method
+        logging.error('%s not accepted: %s', method, json.dumps(result, ensure_ascii=False))
+    return None
 
 
 def main(argv=None):
@@ -203,12 +228,23 @@ def main(argv=None):
     logging.info('servo guard %s: %s', 'dry run' if args.dry_run else 'armed',
                  json.dumps(settings, sort_keys=True))
     guard = Guard(settings)
+    rested_at = None
     while True:
         try:
             for state in frames(settings['hz'], args.socket):
-                reason = guard.update(state, time.monotonic())
-                if reason:
-                    cut_torque(reason, args.dry_run)
+                now = time.monotonic()
+                reason = guard.update(state, now)
+                if not reason:
+                    continue
+                # A rest that did not clear the fault within two windows escalates.
+                rested_recently = rested_at is not None and now - rested_at < 2 * settings['rearm_s']
+                method = cut_torque(reason, state, args.dry_run, rested_recently)
+                if method:
+                    guard.tripped(now)
+                    if method == 'robot.rest':
+                        rested_at = now
+                    break  # resubscribe: frames queued during the call are stale
+                time.sleep(1)  # refused: retry on a fresh frame, no re-arm wait
         except (OSError, ValueError, RuntimeError) as error:
             logging.warning('robotd stream lost (%s); retrying in 2 s', error)
             time.sleep(2)

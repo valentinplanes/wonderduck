@@ -1,13 +1,15 @@
 # Servo guard
 
-`scripts/servo_guard.py` cuts joint torque (`robot.emergencyRelax`) when a servo
-overheats or stalls. robotd itself only relies on the servos' own 120 °C cut-out.
+`scripts/servo_guard.py` protects servos that overheat or stall. An upright robot
+is first sat down (`robot.rest`); a lying robot, or one a rest did not fix, gets
+its torque cut (`robot.emergencyRelax`, then `robot.relax`). A refused call is
+retried every second. robotd itself only relies on the servos' own 120 °C cut-out.
 
 | Rule | Default |
 | --- | --- |
 | Warn in the journal | ≥ 70 °C |
-| Hot: cut torque | ≥ 80 °C for 10 s |
-| Stall: cut torque | \|load\| ≥ 4 %, tracking error ≥ 0.08 rad, not moving, for 20 s |
+| Hot: protect | ≥ 80 °C for 10 s |
+| Stall: protect | \|load\| ≥ 4 %, tracking error ≥ 0.08 rad, not moving, for 20 s (not the mouth: it grips by design) |
 | Re-arm after a cut | 30 s |
 
 Override any value in `/etc/robot/servo-guard.json`, e.g. `{"trip_c": 75}`.
