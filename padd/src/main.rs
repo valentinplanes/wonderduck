@@ -357,6 +357,25 @@ fn config_mtime(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// A raw Joy-Con that `joycond` holds: grabbed and chmod 0600 until the pairing gesture, and
+/// again for both halves once they are combined into `Nintendo Switch Combined Joy-Cons`. It
+/// never sends an event, so driving from it would leave the robot on a dead pad while the
+/// usable one (released single, or the combined pad) sits further down the list.
+#[cfg(target_os = "linux")]
+fn held_by_joycond(pad: &gilrs::Gamepad) -> bool {
+    use gilrs::LinuxGamepadExt;
+    use std::os::unix::fs::PermissionsExt;
+    let name = pad.os_name();
+    name.starts_with("Nintendo Switch ")
+        && name.ends_with(" Joy-Con")
+        && std::fs::metadata(pad.devpath()).is_ok_and(|meta| meta.permissions().mode() & 0o077 == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_by_joycond(_: &gilrs::Gamepad) -> bool {
+    false
+}
+
 fn is_active_button(button: Button) -> bool {
     matches!(
         button,
@@ -666,7 +685,7 @@ fn run_session(
         let pad_id = if driving {
             active_pad_id
         } else {
-            gilrs.gamepads().next().map(|(id, _)| id)
+            gilrs.gamepads().find(|(_, pad)| !held_by_joycond(pad)).map(|(id, _)| id)
         };
         // Which bindable buttons went down this tick, by their config name. A list rather than
         // a flag apiece, because what each one runs is config now and this loop no longer knows.
@@ -712,6 +731,8 @@ fn run_session(
         let Some(pad) = pad_id
             .filter(|_| !pad_disconnected)
             .and_then(|id| gilrs.connected_gamepad(id))
+            // A Joy-Con joycond takes back (single → dual) goes silent without disconnecting.
+            .filter(|pad| !held_by_joycond(pad))
         else {
             // A lost pad must cancel a pending short command immediately.
             //
