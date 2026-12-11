@@ -5,8 +5,9 @@
 
 The robot is put to rest (sit, rest movement, torque off) and a maintenance lease is held so no
 controller can stand it up again; only once robotd confirms "rested" are the files replaced and
-the named service restarted. If the rest cannot be confirmed, nothing is installed. Restarting
-padd also restarts robotd (torque stays off); press + (Start) afterwards.
+the named service restarted (padd, Studio or robotd itself). If the rest cannot be confirmed,
+nothing is installed. Restarting padd also restarts robotd (torque stays off); press + (Start)
+afterwards.
 """
 import argparse
 import os
@@ -22,6 +23,7 @@ RESTART = {
     # robotd respawns these; killing padd makes robotd stop and restart with it.
     "padd": ["pkill", "-x", "padd"],
     "studio": ["pkill", "-f", "extensions/wonderduck_studio/console/server.py"],
+    "robotd": ["systemctl", "restart", "robotd"],
 }
 
 
