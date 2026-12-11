@@ -178,10 +178,10 @@ class WatchdogTest(unittest.TestCase):
         # Reports again, or gone from hidraw: forget it.
         self.assertEqual(jc.update_strikes(s, {L_MAC: 5}), {})
 
-    def test_reconnects_one_at_a_time_and_never_empties_a_pair(self):
-        self.assertEqual(jc.pick_reconnect({L_MAC: 3, R_MAC: 3}, 3, []), L_MAC)
-        self.assertIsNone(jc.pick_reconnect({R_MAC: 3}, 3, [L_MAC]))
-        self.assertIsNone(jc.pick_reconnect({R_MAC: 2}, 3, []))
+    def test_stall_reported_once_and_recovery_noticed(self):
+        self.assertEqual(jc.stall_changes({L_MAC: 3, R_MAC: 1}, 3, set()), ([L_MAC], []))
+        self.assertEqual(jc.stall_changes({L_MAC: 4}, 3, {L_MAC}), ([], []))
+        self.assertEqual(jc.stall_changes({}, 3, {L_MAC}), ([], [L_MAC]))
 
     def test_hidraw_joycons_reads_uevents(self):
         with tempfile.TemporaryDirectory() as root:
