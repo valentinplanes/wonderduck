@@ -214,19 +214,28 @@ pub fn joint_index(name: &str) -> Option<usize> {
 // mapping working as defined rather than a fault to chase. Anything that regulates the servo
 // rail has to move these two constants with it.
 
-/// Off a full charge, under load. NP-F550, 2S Li-ion.
-pub const BATTERY_FULL_V: f64 = 8.2;
+/// Full charge: the pack is a Hiwonder `7.4 V 2200 mAh 10C` 2S LiPo, charged to 8.4 V
+/// (4.20 V a cell) by the bundled `8.4 V 2 A` charger.
+pub const BATTERY_FULL_V: f64 = 8.4;
 
-/// The sag floor: below this the robot starts struggling, well before the pack's own
-/// protection trips. Empty for our purposes, not empty for the cells'.
+/// The sag floor: below this (3.30 V a cell) the robot starts struggling, well before the
+/// pack's own protection trips. Empty for our purposes, not empty for the cells'.
 pub const BATTERY_EMPTY_V: f64 = 6.6;
+
+/// LiPo cell voltage → state of charge, %. The usual resting discharge curve for LiPo
+/// cells: flat between ~3.75 and 3.95 V, steep at both ends, so a straight line reads the
+/// middle of the pack badly (7.42 V is ~25%, not 51%).
+const LIPO_CELL_CURVE: [(f64, f64); 11] = [
+    (3.30, 0.0), (3.60, 10.0), (3.70, 20.0), (3.75, 30.0), (3.79, 40.0), (3.83, 50.0),
+    (3.87, 60.0), (3.92, 70.0), (4.00, 80.0), (4.10, 90.0), (4.20, 100.0),
+];
+const CELLS: f64 = 2.0;
 
 /// Fraction of a pack, 0–100, for a bus voltage.
 ///
-/// Linear, and the numbers come from `microduck_runtime`'s `check_battery`, where they were
-/// arrived at by running a duck flat. It lives here rather than in `robotd` so there is one
-/// mapping: the prototype had it in a CLI *and* re-derived in the app, which is how two
-/// screens end up disagreeing about the same pack.
+/// Piecewise-linear on [`LIPO_CELL_CURVE`] per cell. The bus voltage sags a little under
+/// load (no current sensor to correct for it), so a walking duck reads a few percent low and
+/// recovers at rest. It lives here rather than in `robotd` so there is one mapping.
 ///
 /// A non-finite or non-positive reading is 0 — those mean "no answer from the bus", and the
 /// caller is expected to report that as unknown rather than to display this number.
@@ -234,5 +243,41 @@ pub fn battery_percent(volts: f64) -> f64 {
     if !volts.is_finite() || volts <= 0.0 {
         return 0.0;
     }
-    ((volts - BATTERY_EMPTY_V) / (BATTERY_FULL_V - BATTERY_EMPTY_V)).clamp(0.0, 1.0) * 100.0
+    let cell = volts / CELLS;
+    let (first, last) = (LIPO_CELL_CURVE[0], LIPO_CELL_CURVE[LIPO_CELL_CURVE.len() - 1]);
+    if cell <= first.0 {
+        return first.1;
+    }
+    if cell >= last.0 {
+        return last.1;
+    }
+    LIPO_CELL_CURVE
+        .windows(2)
+        .find(|w| cell <= w[1].0)
+        .map(|w| w[0].1 + (cell - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1))
+        .unwrap_or(last.1)
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    #[test]
+    fn lipo_curve_ends_middle_and_garbage() {
+        assert_eq!(battery_percent(8.4), 100.0);
+        assert_eq!(battery_percent(9.0), 100.0);
+        assert_eq!(battery_percent(BATTERY_EMPTY_V), 0.0);
+        assert_eq!(battery_percent(5.0), 0.0);
+        assert_eq!(battery_percent(f64::NAN), 0.0);
+        assert!((battery_percent(7.66) - 50.0).abs() < 1e-9);
+        let p = battery_percent(7.42);
+        assert!(p > 20.0 && p < 30.0, "{p}");
+        // Monotonic.
+        let mut last = -1.0;
+        for mv in (6500..8500).step_by(10) {
+            let p = battery_percent(f64::from(mv) / 1000.0);
+            assert!(p >= last);
+            last = p;
+        }
+    }
 }
