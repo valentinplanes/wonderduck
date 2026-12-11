@@ -56,6 +56,9 @@ TOFD_ENABLE_LINK = TOFD_UNIT.parent / 'robotd.service.wants' / TOFD_UNIT.name
 TOFD_RUNTIME = Path('/run/tofd')
 FAN_UNIT = Path('/etc/systemd/system/wonderduck-fan.service')
 FAN_ENABLE_LINK = Path('/etc/systemd/system/multi-user.target.wants/wonderduck-fan.service')
+# RK3566 extras; restarted after a rollback like the prompt-sound service.
+EXTRA_SERVICES = ('wonderduck-servo-guard.service', 'wonderduck-joycon-watchdog.service')
+EXTRA_UNITS = EXTRA_SERVICES + ('wonderduck-joycon-setup.service',)
 
 
 def recovery_hook():
@@ -785,6 +788,8 @@ def checkpoint_paths(runtime):
     # Include new files even when the runtime module is loaded from the old checkout.
     paths.extend((ROOT / 'target/release/tofd', TOFD_UNIT, TOFD_ENABLE_LINK,
                   Path('/etc/sysusers.d/tofd.conf'), FAN_UNIT, FAN_ENABLE_LINK))
+    for name in EXTRA_UNITS:
+        paths.extend((FAN_UNIT.parent / name, FAN_ENABLE_LINK.parent / name))
     return list(dict.fromkeys(paths))
 
 
@@ -855,6 +860,14 @@ def restore_checkpoint(runtime, archive, checkpoint, restore_runtime, *, boot=Fa
         command(['sudo', '-n', 'systemctl', 'restart', runtime.PROMPT_SERVICE_TARGET.name], timeout=30)
     else:
         command(['sudo', '-n', 'systemctl', 'stop', runtime.PROMPT_SERVICE_TARGET.name], timeout=30)
+    for name in EXTRA_SERVICES:
+        # Stop a service the restored release does not have; restart only what was running.
+        if (FAN_UNIT.parent / name).is_file():
+            command(['sudo', '-n', 'systemctl', 'try-restart', name], timeout=30)
+        else:
+            # Older releases never loaded the unit, so stop may say "not loaded".
+            subprocess.run(['sudo', '-n', 'systemctl', 'stop', name], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
 
 
 def checkpoint_record(stage, version, checkpoint, job_id, phase, language):

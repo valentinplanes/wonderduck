@@ -57,6 +57,12 @@ FAN_SERVICE_SOURCE = Path('deploy/fan/wonderduck-fan-rk3566.service')
 FAN_SERVICE_UNOQ_SOURCE = Path('deploy/fan/wonderduck-fan-unoq.service')
 FAN_SERVICE_TARGET = Path('/etc/systemd/system/wonderduck-fan.service')
 FAN_CONTROL_CONFIG = Path('/etc/robot/fan-control.json')
+SERVO_GUARD_SOURCE = Path('deploy/servo-guard/wonderduck-servo-guard.service')
+SERVO_GUARD_TARGET = Path('/etc/systemd/system/wonderduck-servo-guard.service')
+JOYCON_SETUP_SOURCE = Path('deploy/joycon/wonderduck-joycon-setup.service')
+JOYCON_SETUP_TARGET = Path('/etc/systemd/system/wonderduck-joycon-setup.service')
+JOYCON_WATCHDOG_SOURCE = Path('deploy/joycon/wonderduck-joycon-watchdog.service')
+JOYCON_WATCHDOG_TARGET = Path('/etc/systemd/system/wonderduck-joycon-watchdog.service')
 PROMPT_SERVICE_SOURCE = Path('deploy/systemd/wonderduck-prompt-sounds.service')
 PROMPT_SERVICE_TARGET = Path('/etc/systemd/system/wonderduck-prompt-sounds.service')
 LOGIN_HELP_SOURCE = Path('deploy/system/10-help-text')
@@ -397,6 +403,8 @@ def package(args):
                        root / MEDIA_RUN_SOURCE, rest_source, root / TOFD_SYSUSERS_SOURCE,
                        root / (TOFD_UNOQ_SOURCE if platform == 'UNOQ' else TOFD_SOURCE),
                        root / (FAN_SERVICE_UNOQ_SOURCE if platform == 'UNOQ' else FAN_SERVICE_SOURCE))
+    if platform == 'RK3566':
+        required_files += (root / SERVO_GUARD_SOURCE, root / JOYCON_SETUP_SOURCE, root / JOYCON_WATCHDOG_SOURCE)
     for file in required_files:
         if not file.is_file():
             raise ValueError('缺少运行资源：' + str(file))
@@ -1367,7 +1375,8 @@ def write_system_file(target, content, mode):
         'target=Path(sys.argv[1]); parent=target.parent\n'
         'names=("source.conf","recording.conf","skip-mounted.conf","robot-bluetooth-auto-trust.py",'
         '"bluetooth_sixaxis.py","usbmount-if-needed","wonderduck-prompt-sounds.service",'
-        '"10-help-text","00-header","wonderduck-fan.service")\n'
+        '"10-help-text","00-header","wonderduck-fan.service","wonderduck-servo-guard.service",'
+        '"wonderduck-joycon-setup.service","wonderduck-joycon-watchdog.service")\n'
         f'tofd_targets={tuple(map(str, (TOFD_TARGET, TOFD_SYSUSERS_TARGET)))!r}\n'
         f'fan_targets={tuple(map(str, (FAN_SERVICE_TARGET,)))!r}\n'
         'if not target.is_absolute() or (target.name not in names and str(target) not in tofd_targets + fan_targets): sys.exit(2)\n'
@@ -1447,6 +1456,28 @@ def sync_prompt_service():
         if result.returncode:
             detail = result.stderr.decode('utf-8', errors='replace').strip()
             raise ValueError('提示音服务安装失败' + (': ' + detail if detail else ''))
+
+
+def sync_robot_extras():
+    # The Joy-Con setup unit is a boot oneshot that runs deploy/joycon/install.sh
+    # (apt, DKMS, joycond) when its check fails, so the release never runs apt.
+    # That script enables the watchdog once support is installed; here it only
+    # picks up a new scripts/joycon.py if it is already running.
+    commands = (
+        (['systemctl', 'enable', SERVO_GUARD_TARGET.name], '舵机保护服务启用失败'),
+        (['systemctl', 'restart', SERVO_GUARD_TARGET.name], '舵机保护服务启动失败'),
+        (['systemctl', 'enable', JOYCON_SETUP_TARGET.name], 'Joy-Con 安装服务启用失败'),
+        (['systemctl', 'try-restart', JOYCON_WATCHDOG_TARGET.name], 'Joy-Con 看门狗重启失败'),
+    )
+    for arguments, message in commands:
+        try:
+            result = subprocess.run(privileged_prefix() + arguments,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError('{}：{}'.format(message, error)) from error
+        if result.returncode:
+            detail = result.stderr.decode('utf-8', errors='replace').strip()
+            raise ValueError(message + ('：' + detail if detail else ''))
 
 
 def staged_update_archive(root, url):
@@ -1536,6 +1567,9 @@ def install(args):
                     (PADD_SOURCE, PADD_DROPIN, 0o644),
                     (WEBPADD_SOURCE, WEBPADD_DROPIN, 0o644),
                     (PROMPT_SERVICE_SOURCE, PROMPT_SERVICE_TARGET, 0o644),
+                    (SERVO_GUARD_SOURCE, SERVO_GUARD_TARGET, 0o644),
+                    (JOYCON_SETUP_SOURCE, JOYCON_SETUP_TARGET, 0o644),
+                    (JOYCON_WATCHDOG_SOURCE, JOYCON_WATCHDOG_TARGET, 0o644),
                 )
             system_files = tuple((target, git_blob(root, manifest['source_revision'], source), mode)
                                  for source, target, mode in sources)
@@ -1594,6 +1628,7 @@ def install(args):
                 sync_fan_service(platform)
                 if platform == 'RK3566':
                     sync_prompt_service()
+                    sync_robot_extras()
                 remove_obsolete_debug_programs(root)
                 write_marker(root, stage, manifest, 'installed')
                 state['status'] = 'committed'

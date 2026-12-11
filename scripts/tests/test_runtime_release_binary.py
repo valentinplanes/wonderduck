@@ -149,6 +149,24 @@ class RuntimeReleaseBinaryTests(unittest.TestCase):
                     ['systemctl', 'restart', 'wonderduck-fan.service'],
                 ])
 
+    def test_servo_guard_and_joycon_units_are_installed_without_running_apt(self):
+        for source in (runtime.SERVO_GUARD_SOURCE, runtime.JOYCON_SETUP_SOURCE, runtime.JOYCON_WATCHDOG_SOURCE):
+            self.assertTrue((runtime.ROOT / source).is_file(), source)
+        result = SimpleNamespace(returncode=0, stderr=b'')
+        with patch.object(runtime, 'privileged_prefix', return_value=[]), \
+                patch.object(runtime.subprocess, 'run', return_value=result) as run:
+            runtime.sync_robot_extras()
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ['systemctl', 'enable', 'wonderduck-servo-guard.service'],
+            ['systemctl', 'restart', 'wonderduck-servo-guard.service'],
+            ['systemctl', 'enable', 'wonderduck-joycon-setup.service'],
+            ['systemctl', 'try-restart', 'wonderduck-joycon-watchdog.service'],
+        ])
+        source = (runtime.ROOT / 'scripts/runtime_release.py').read_text(encoding='utf-8')
+        self.assertNotIn('apt-get', source)
+        for target in (runtime.SERVO_GUARD_TARGET, runtime.JOYCON_SETUP_TARGET, runtime.JOYCON_WATCHDOG_TARGET):
+            self.assertIn('"{}"'.format(target.name), source)  # write_system_file allowlist
+
     def test_tofd_account_is_provisioned_before_enabling_the_service(self):
         result = SimpleNamespace(returncode=0, stderr=b'')
         with patch.object(runtime, 'privileged_prefix', return_value=['sudo', '-n']), \
