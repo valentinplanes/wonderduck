@@ -56,11 +56,11 @@ The `[pad]` config is a=sit_toggle, lb=kick_left, rb=kick_right.
 | R | right kick |
 | ZL | mouth opens while held |
 | D-pad arrows | forward / back / strafe at 0.15 m/s while held |
-| Left stick | walk and strafe; in head mode, relative to where the head looks |
-| Right stick | turn, head first: the head swings toward the turn and the body follows; in head mode, aims the head and the body turns to face it |
+| Left stick | walk and strafe, relative to where the duck looks (default third-person mode) |
+| Right stick | the camera: look around and up to the sky; eyes and head lead, the neck follows, the body turns to face the gaze. In classic mode: turn, head first |
 | − (Minus) | Select: initialize to HOME, then toggle the policy on later presses |
 | + (Plus) | Start: a short press initializes and enables the policy and centres the head; hold 3 s to request rest |
-| − and + together | toggle head (aim) mode: third-person strafe/aim, the head is the camera; Y/A still turn |
+| − and + together | switch between third-person (default) and classic driving; Y/A turn in both |
 | ZR, Home, Capture | unused |
 
 **Single Left Joy-Con, held sideways (stick on the left):**

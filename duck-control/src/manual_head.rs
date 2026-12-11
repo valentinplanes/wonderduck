@@ -55,18 +55,6 @@ impl HeadStick {
         }
     }
 
-    /// Move the yaw goal by `counts`, for instance to hold the gaze still in the world while
-    /// the body turns under the head. Starts from the measured position when there is no goal.
-    pub fn shift_yaw(&mut self, counts: f64, measured: Option<[u16; 2]>) {
-        if self.goal.is_none() {
-            self.goal = measured.map(|position| position.map(f64::from));
-        }
-        if let Some(goal) = self.goal.as_mut() {
-            let (min, max) = MANUAL_HEAD_POSITION_LIMITS[1];
-            goal[1] = (goal[1] + counts).clamp(f64::from(min), f64::from(max));
-        }
-    }
-
     pub fn raw_position(&self) -> Option<[u16; 2]> {
         self.goal
             .map(|goal| goal.map(|position| position.round() as u16))

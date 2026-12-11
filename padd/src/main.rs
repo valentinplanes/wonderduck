@@ -66,7 +66,6 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use duck_ipc_proto as proto;
-use duck_control::manual_head::HeadStick;
 use gilrs::{Axis, Button, Gilrs, GilrsBuilder, MappingSource};
 
 mod aim;
@@ -328,33 +327,25 @@ fn read_bindings(
     }
 }
 
-fn head_stick_axes(x: f64, y: f64, deadzone: f64) -> [f64; 2] {
-    let axis = usize::from(y.abs() > x.abs());
-    let deflection = [x, y][axis] / x.hypot(y).max(1.0);
-    let mut axes = [0.0; 2];
-    if deflection.abs() > deadzone {
-        axes[axis] = deflection.signum() * (deflection.abs() - deadzone) / (1.0 - deadzone);
+/// Both right-stick axes at once with a radial deadzone, for the gaze (`aim::Gaze` adds expo).
+fn gaze_stick_axes(x: f64, y: f64, deadzone: f64) -> [f64; 2] {
+    let magnitude = x.hypot(y);
+    if magnitude <= deadzone {
+        return [0.0; 2];
     }
-    axes
+    let scaled = ((magnitude.min(1.0) - deadzone) / (1.0 - deadzone)) / magnitude;
+    [x * scaled, y * scaled]
 }
 
 #[cfg(test)]
-mod head_drive_tests {
-    use super::head_stick_axes;
-
-    #[test]
-    fn hx_head_stick_uses_the_dominant_direction_and_rescales_the_deadzone() {
-        assert_eq!(head_stick_axes(0.1, -0.1, 0.1), [0.0, 0.0]);
-        assert_eq!(head_stick_axes(-1.0, 0.0, 0.1), [-1.0, 0.0]);
-        assert_eq!(head_stick_axes(0.0, 1.0, 0.1), [0.0, 1.0]);
-        let [yaw, pitch] = head_stick_axes(0.3, -0.55, 0.1);
-        assert_eq!(yaw, 0.0);
-        assert!((pitch + 0.5).abs() < 1e-9);
-        let [yaw, pitch] = head_stick_axes(1.0, 1.0, 0.1);
-        assert!((0.0..1.0).contains(&yaw));
-        assert_eq!(pitch, 0.0);
-    }
+#[test]
+fn gaze_stick_keeps_both_axes_and_rescales_the_deadzone() {
+    assert_eq!(gaze_stick_axes(0.05, -0.05, 0.1), [0.0, 0.0]);
+    assert_eq!(gaze_stick_axes(-1.0, 0.0, 0.1), [-1.0, 0.0]);
+    let [x, y] = gaze_stick_axes(0.7, 0.7, 0.1);
+    assert!(x > 0.6 && (x - y).abs() < 1e-12);
 }
+
 
 /// When the config was last written, for spotting a change. `None` for a file that is not there,
 /// which is a real state and compares equal to itself.
@@ -625,8 +616,9 @@ fn run_session(
     let mut driving = false;
     let mut active_pad_id = None;
     let mut start = control::StartControls::default();
-    let mut head_drive = false;
-    let mut head_stick = HeadStick::default();
+    // Third-person (aim) mode is the default; − and + together switch to classic driving.
+    let mut head_drive = true;
+    let mut gaze = aim::Gaze::default();
     // The trunk heading last tick, to turn the head back by what the body turned (aim mode).
     let mut last_body_yaw: Option<f64> = None;
     let mut head_lead = aim::HeadLead::default();
@@ -787,7 +779,7 @@ fn run_session(
             }
             start = control::StartControls::default();
             head_feedback = None;
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             buttons_were_driving = false;
             rest_rearm_required = false;
             if let Some(tap) = tap.as_ref() {
@@ -860,7 +852,7 @@ fn run_session(
             }
         }
         if suppress_motion || (rest_rearm_required && !pad_neutral(&pad, args.deadzone, head_drive, r2)) {
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             #[cfg(target_os = "linux")]
             ps3_idle.poll(gilrs, tick, args.deadzone, (r2 > 0).then_some(pad.id()), idle_timeout);
             if let Some(precision) = precision.as_mut() {
@@ -906,7 +898,7 @@ fn run_session(
                     gate.acquired(&result, requested_at);
                     if gate.driving() {
                         continuous = Continuous::default();
-                        head_stick = HeadStick::default();
+                        gaze = aim::Gaze::default();
                     } else {
                         tracing::info!(reason = ?result.reason, "gamepad control unavailable");
                     }
@@ -922,7 +914,7 @@ fn run_session(
             return std::process::ExitCode::FAILURE;
         }
         if !gate.driving() {
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             pick_mouth.cancel();
             mouth_gesture.cancel();
             if let Some(precision) = precision.as_mut() {
@@ -962,7 +954,7 @@ fn run_session(
             }
             head_drive = !head_drive;
             head_feedback = None;
-            head_stick = HeadStick::default();
+            gaze = aim::Gaze::default();
             center_sticks = true;
             tracing::info!(head_drive, "Select and Start — gamepad mode switched");
         }
@@ -1010,7 +1002,7 @@ fn run_session(
         if center_head {
             match control::call(&mut stream, &mut next_id, proto::HumanControlAction::CenterHead) {
                 Ok(result) if result.accepted => {
-                    head_stick = HeadStick::default();
+                    gaze = aim::Gaze::default();
                     center_sticks = true;
                 }
                 Ok(result) => tracing::debug!(reason = ?result.reason, "head centering refused"),
@@ -1074,12 +1066,7 @@ fn run_session(
         // Head drive is an aim mode (see `aim`): the right stick is the head, the left stick
         // moves relative to where the head looks, and the body turns round to face it. Without
         // head feedback it falls back to plain translation; X/B (Joy-Con Y/A) still turn.
-        let head_yaw = head_drive
-            .then(|| {
-                let measured = head_feedback.as_ref().and_then(|f| f.position(Instant::now()));
-                head_stick.raw_position().or(measured).map(|[_, yaw]| aim::head_yaw(f64::from(yaw)))
-            })
-            .flatten();
+        let head_yaw = head_drive.then_some(gaze.yaw);
         let (left_y, strafe, turn) = match head_yaw {
             Some(yaw) => aim::drive(left_y, left_x, yaw, &args.aim),
             None if head_drive => (left_y, left_x, 0.0),
@@ -1142,30 +1129,22 @@ fn run_session(
             let feedback = head_feedback.get_or_insert_with(|| {
                 head_feedback::HeadFeedback::start(args.socket.clone())
             });
-            let axes = if center_sticks {
+            let stick = if center_sticks {
                 [0.0; 2]
             } else {
                 let [_, _, x, y] = raw_axes;
-                head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
+                gaze_stick_axes(f64::from(x), f64::from(y), args.deadzone)
             };
-            head_stick.update(axes, feedback.position(now), now);
-            // Hold the gaze in the world: whatever the trunk turned since last tick, the head
+            gaze.steer(stick, period.as_secs_f64());
+            // Hold the gaze in the world: whatever the trunk turned since last tick, the gaze
             // turns back. Measured (IMU), not commanded, so a robot that is not walking does not
             // see its head drift home.
             let body_yaw = feedback.body_quat(now).map(aim::body_yaw);
             if let (Some(yaw), Some(previous)) = (body_yaw, last_body_yaw) {
-                head_stick.shift_yaw(
-                    aim::yaw_counts(-aim::heading_change(yaw, previous)),
-                    feedback.position(now),
-                );
+                gaze.counter_turn(aim::heading_change(yaw, previous));
             }
             last_body_yaw = body_yaw;
-            if let Some(raw_position) = head_stick.raw_position() {
-                frame.push(proto::Call::RobotHead(proto::HeadParams {
-                    raw_position: Some(raw_position),
-                    ..Default::default()
-                }));
-            }
+            frame.push(proto::Call::RobotHead(gaze.head()));
         } else {
             last_body_yaw = None;
             if let Some(offset) = lead_yaw {

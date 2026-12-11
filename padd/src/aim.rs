@@ -31,12 +31,6 @@ fn counts_per_rad() -> f64 {
     (at(1.0) - at(-1.0)) / 2.0
 }
 
-/// Head yaw, radians left of straight ahead, from its encoder counts.
-pub fn head_yaw(counts: f64) -> f64 {
-    let centre = f64::from(encode_position(HEAD_YAW_JOINT, 0.0).unwrap_or(2048));
-    (counts - centre) / counts_per_rad()
-}
-
 /// Encoder counts that turn the head `radians` further left.
 pub fn yaw_counts(radians: f64) -> f64 {
     radians * counts_per_rad()
@@ -74,6 +68,75 @@ pub fn lead_head_position(pitch: u16, offset: f64) -> [u16; 2] {
     let centre = f64::from(encode_position(HEAD_YAW_JOINT, 0.0).unwrap_or(2048));
     let (min, max) = duck_control::hx::MANUAL_HEAD_POSITION_LIMITS[1];
     [pitch, (centre + yaw_counts(offset)).round().clamp(f64::from(min), f64::from(max)) as u16]
+}
+
+/// Where the duck looks, relative to its trunk: the third-person camera.
+///
+/// The right stick moves the gaze at a rate (yaw and pitch together, with an expo curve for
+/// fine aim). It is sent as a `robot.look` point, so robotd's head IK (the MJCF the policies
+/// train on) picks the head joints and the walking policy keeps its balance. The neck takes
+/// part of every look up or down, the head the rest: eyes and head lead, the neck follows,
+/// the body (see [`drive`]) turns last.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Gaze {
+    /// Azimuth, rad, positive left.
+    pub yaw: f64,
+    /// Elevation, rad, positive up.
+    pub pitch: f64,
+}
+
+/// Standing neck angle at which the head looks level (MJCF; head_pitch 0.343 then).
+const NECK_LEVEL: f64 = 0.349;
+/// Share of a look up or down the neck carries.
+const NECK_SHARE: f64 = 0.5;
+/// MJCF neck travel, rad.
+const NECK_RANGE: (f64, f64) = (-130.0 * std::f64::consts::PI / 180.0, 55.0 * std::f64::consts::PI / 180.0);
+/// How far the gaze may go: head yaw travel, and from the floor ahead to the sky.
+const YAW_LIMIT: f64 = 1.4;
+const PITCH_RANGE: (f64, f64) = (-0.8, 1.2);
+/// Full-deflection gaze rates, rad/s.
+const YAW_RATE: f64 = 2.0;
+const PITCH_RATE: f64 = 1.5;
+
+impl Gaze {
+    /// `stick` = [right, up], each -1..1 after the deadzone.
+    pub fn steer(&mut self, [right, up]: [f64; 2], dt: f64) {
+        let expo = |v: f64| v * v.abs();
+        self.yaw = (self.yaw - expo(right) * YAW_RATE * dt).clamp(-YAW_LIMIT, YAW_LIMIT);
+        self.pitch = (self.pitch + expo(up) * PITCH_RATE * dt).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+    }
+
+    /// Hold the gaze still in the world while the trunk turns by `body_turn` rad (left +).
+    pub fn counter_turn(&mut self, body_turn: f64) {
+        self.yaw = (self.yaw - body_turn).clamp(-YAW_LIMIT, YAW_LIMIT);
+    }
+
+    /// Head joints for this gaze, solved by the same IK as robotd's `robot.look` (which only
+    /// answers requests, not the notification stream padd sends).
+    pub fn head(&self) -> duck_ipc_proto::HeadParams {
+        static FK: std::sync::LazyLock<kinematics::head::HeadFk> =
+            std::sync::LazyLock::new(kinematics::head::HeadFk::alpha);
+        // From the camera at the standing pose, 2 m out, so a level gaze is the level head.
+        static EYE: std::sync::LazyLock<[f64; 3]> =
+            std::sync::LazyLock::new(|| FK.camera_in_trunk_cv2([NECK_LEVEL, 0.343, 0.0, 0.0]).pos);
+        let look = self.look();
+        let target = [EYE[0] + 2.0 * look.x, EYE[1] + 2.0 * look.y, EYE[2] + 2.0 * look.z];
+        let [neck_pitch, head_pitch, head_yaw, head_roll] =
+            FK.look_at(target, look.neck_pitch).joints;
+        duck_ipc_proto::HeadParams { neck_pitch, head_pitch, head_yaw, head_roll, raw_position: None }
+    }
+
+    /// The gaze direction (unit vector, trunk frame) and the neck angle.
+    pub fn look(&self) -> duck_ipc_proto::LookParams {
+        let (sp, cp) = self.pitch.sin_cos();
+        let (sy, cy) = self.yaw.sin_cos();
+        duck_ipc_proto::LookParams {
+            x: cp * cy,
+            y: cp * sy,
+            z: sp,
+            neck_pitch: (NECK_LEVEL + NECK_SHARE * self.pitch).clamp(NECK_RANGE.0, NECK_RANGE.1),
+        }
+    }
 }
 
 /// Head-first turning ("look-at" lead): when a turn is asked for, the head swings toward it
@@ -154,10 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn head_yaw_round_trips_through_counts() {
-        let centre = f64::from(encode_position(HEAD_YAW_JOINT, 0.0).unwrap());
-        assert!(close(head_yaw(centre), 0.0));
-        assert!(close(head_yaw(centre + yaw_counts(0.3)), 0.3));
+    fn yaw_counts_sign() {
         // The yaw servo counts up to the right (HX direction -1), so left is fewer counts.
         assert!(yaw_counts(0.3) < 0.0);
     }
@@ -188,6 +248,29 @@ mod tests {
             lead.update(0.0, 0.02);
         }
         assert_eq!(lead.update(0.0, 0.02).0, None);
+    }
+
+    #[test]
+    fn gaze_moves_both_axes_with_expo_and_limits() {
+        let mut g = Gaze::default();
+        g.steer([0.5, 0.5], 0.1);
+        // Half deflection is a quarter rate: fine aim near the centre.
+        assert!(close(g.yaw, -0.25 * YAW_RATE * 0.1) && close(g.pitch, 0.25 * PITCH_RATE * 0.1));
+        for _ in 0..100 {
+            g.steer([1.0, 1.0], 0.1);
+        }
+        assert_eq!((g.yaw, g.pitch), (-YAW_LIMIT, PITCH_RANGE.1));
+        // Looking up raises the neck; the look point is above the trunk.
+        let look = g.look();
+        assert!(look.z > 0.9 && look.neck_pitch > NECK_LEVEL);
+        assert!(close(Gaze::default().look().neck_pitch, NECK_LEVEL));
+        // Level gaze is the standing head pose; looking up tips the head back (pitch down).
+        let level = Gaze::default().head();
+        assert!((level.head_pitch - 0.343).abs() < 0.05, "{level:?}");
+        let right = Gaze { yaw: -1.2, pitch: 0.0 }.head();
+        assert!(right.head_yaw < -1.0, "{right:?}");
+        let sky = g.head();
+        assert!(sky.neck_pitch > 0.8 && sky.head_pitch < level.head_pitch, "{sky:?}");
     }
 
     #[test]
