@@ -1,6 +1,10 @@
 #!/usr/bin/python3
 """Pair, inspect, reconnect and forget Nintendo Joy-Cons through BlueZ.
 
+`watchdog` (root, wonderduck-joycon-watchdog.service) reconnects a Joy-Con whose
+link stays up but whose HID reports stop: seen on this duck after radio
+trouble, and neither BlueZ nor hid-nintendo notices it.
+
 Needs the hid-nintendo driver and joycond (deploy/joycon/install.sh).  Runs as
 the unprivileged wonderduck user.  dbus/gi are imported lazily so the pure
 parsing helpers import anywhere (tests run on macOS).
@@ -272,6 +276,73 @@ def forget(address):
 
 # ---------------------------------------------------------------- CLI
 
+# ---------------------------------------------------------------- watchdog
+
+def hidraw_joycons(sysfs_root="/sys"):
+    """{hidraw device name: MAC} for every Joy-Con hidraw node."""
+    found = {}
+    for uevent in glob.glob(os.path.join(sysfs_root, "class/hidraw/*/device/uevent")):
+        fields = dict(line.split("=", 1) for line in (_read(uevent) or "").splitlines() if "=" in line)
+        if fields.get("HID_NAME") in NAMES and valid_mac(fields.get("HID_UNIQ", "")):
+            found[uevent.split("/")[-3]] = fields["HID_UNIQ"].upper()
+    return found
+
+
+def update_strikes(strikes, counts):
+    """Silent windows in a row per MAC; a MAC that sent reports or vanished resets."""
+    return {mac: strikes.get(mac, 0) + 1 for mac, n in counts.items() if n == 0}
+
+
+def _count_reports(nodes, seconds):
+    import select
+    fds = {}
+    for node, mac in nodes.items():
+        try:
+            fds[os.open("/dev/" + node, os.O_RDONLY | os.O_NONBLOCK)] = mac
+        except OSError:
+            pass
+    counts = dict.fromkeys(fds.values(), 0)
+    deadline = time.monotonic() + seconds
+    try:
+        while fds and (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select(list(fds), [], [], left)
+            for fd in ready:
+                try:
+                    os.read(fd, 512)
+                    counts[fds[fd]] += 1
+                except OSError:
+                    pass
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return counts
+
+
+def _reconnect(address):
+    dbus, bus, om = _bluez()
+    path, _ = _find(om, address)
+    if path is None:
+        return False, "no such Joy-Con"
+    try:
+        dbus.Interface(bus.get_object(BLUEZ, path), DEVICE).Disconnect()
+    except dbus.DBusException as e:
+        return False, e.get_dbus_message() or e.get_dbus_name()
+    time.sleep(2)
+    return _connect_retry(dbus, bus, path, 20)
+
+
+def watchdog(interval=5.0, window=1.0, strikes_needed=3):
+    """A Joy-Con streams ~60-130 reports/s even untouched, so a silent window is a stall."""
+    strikes = {}
+    while True:
+        strikes = update_strikes(strikes, _count_reports(hidraw_joycons(), window))
+        for mac in [m for m, n in strikes.items() if n >= strikes_needed]:
+            ok, error = _reconnect(mac)
+            print(json.dumps({"watchdog": "reconnect", "address": mac, "ok": ok, "error": error}), flush=True)
+            strikes.pop(mac)
+        time.sleep(interval)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -283,7 +354,10 @@ def main(argv=None):
     p.add_argument("--seconds", type=int, default=20)
     p = sub.add_parser("forget")
     p.add_argument("address")
+    sub.add_parser("watchdog")
     args = parser.parse_args(argv)
+    if args.cmd == "watchdog":
+        watchdog()
     try:
         if args.cmd == "status":
             result, ok = status(), True

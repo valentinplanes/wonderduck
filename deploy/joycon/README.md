@@ -91,3 +91,12 @@ sudo rm -rf /usr/local/share/joycond
 sudo dkms remove hid-nintendo/3.2-2712136 --all
 sudo rm -rf /usr/src/hid-nintendo-3.2-2712136
 ```
+
+## Stall watchdog
+
+`wonderduck-joycon-watchdog.service` (installed by `install.sh`) runs
+`scripts/joycon.py watchdog` as root. A Joy-Con streams 60–130 HID reports a second even
+untouched, so when one sends none in three 1 s windows (5 s apart) while BlueZ still shows it
+connected, the watchdog disconnects and reconnects it and logs a JSON line to the journal.
+After a reconnect joycond needs the pairing gesture again (ZL+ZR for dual). Logs:
+`journalctl -u wonderduck-joycon-watchdog`.

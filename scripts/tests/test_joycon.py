@@ -169,5 +169,25 @@ class MacTests(unittest.TestCase):
         self.assertEqual(jc.connect('nope'), {'connected': False, 'error': 'invalid address'})
 
 
+class WatchdogTest(unittest.TestCase):
+    def test_strikes_count_silent_windows_and_reset(self):
+        s = jc.update_strikes({}, {L_MAC: 0, R_MAC: 120})
+        self.assertEqual(s, {L_MAC: 1})
+        s = jc.update_strikes(s, {L_MAC: 0, R_MAC: 0})
+        self.assertEqual(s, {L_MAC: 2, R_MAC: 1})
+        # Reports again, or gone from hidraw: forget it.
+        self.assertEqual(jc.update_strikes(s, {L_MAC: 5}), {})
+
+    def test_hidraw_joycons_reads_uevents(self):
+        with tempfile.TemporaryDirectory() as root:
+            for node, name, uniq in (('hidraw0', 'Joy-Con (L)', L_MAC.lower()),
+                                     ('hidraw1', 'Some Mouse', 'aa:bb:cc:dd:ee:ff')):
+                d = os.path.join(root, 'class/hidraw', node, 'device')
+                os.makedirs(d)
+                with open(os.path.join(d, 'uevent'), 'w') as f:
+                    f.write('HID_NAME=%s\nHID_UNIQ=%s\n' % (name, uniq))
+            self.assertEqual(jc.hidraw_joycons(root), {'hidraw0': L_MAC})
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -43,7 +43,8 @@ joycond_ok() {
 }
 
 if [ "${1:-}" = --check ]; then
-    [ -z "$(missing_pkgs)" ] && driver_ok && joycond_ok && fastconn_ok
+    [ -z "$(missing_pkgs)" ] && driver_ok && joycond_ok && fastconn_ok \
+        && systemctl is-enabled wonderduck-joycon-watchdog >/dev/null 2>&1
     exit
 fi
 
@@ -104,7 +105,8 @@ if [ -f "$BT_CONF" ] && ! grep -Eq '^[[:space:]]*FastConnectable[[:space:]]*=[[:
 fi
 btmgmt fast-conn on >/dev/null 2>&1 || true  # now, without restarting bluetoothd
 
-install -m 0644 "$HERE/wonderduck-joycon-setup.service" /etc/systemd/system/
+install -m 0644 "$HERE/wonderduck-joycon-setup.service" "$HERE/wonderduck-joycon-watchdog.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable wonderduck-joycon-setup.service >/dev/null 2>&1
+systemctl enable --now wonderduck-joycon-watchdog.service >/dev/null 2>&1
 say "Joy-Con support ready. Pair with: python3 scripts/joycon.py pair"

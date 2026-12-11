@@ -1,0 +1,14 @@
+# Reconnect a Joy-Con whose Bluetooth link stays up but whose reports stop (3 silent 1 s
+# windows, 5 s apart). joycond then needs the ZL+ZR (or ZL+L / ZR+R) gesture again.
+[Unit]
+Description=Reconnect stalled Joy-Cons
+After=bluetooth.service joycond.service
+ConditionPathExists=/home/wonderduck/wonderduck/scripts/joycon.py
+
+[Service]
+ExecStart=/usr/bin/python3 /home/wonderduck/wonderduck/scripts/joycon.py watchdog
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
