@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Cut joint torque when a servo overheats or stalls against an obstacle.
+
+robotd sets every servo's own over-temperature limit to 120 °C and never acts on
+the temperatures it reads, so a joint pushing against the floor or a table can
+cook itself for minutes while the robot "holds" its pose. This guard watches the
+robotd state stream and calls `robot.emergencyRelax` (the verified torque cut)
+when either rule holds for long enough:
+
+* hot:   a servo at or above `trip_c` for `hot_s` seconds;
+* stall: a servo with |load| >= `stall_load_pct`, tracking error >=
+  `stall_error_rad` and not moving, for `stall_s` seconds.
+
+Optional overrides live in /etc/robot/servo-guard.json, e.g.
+{"trip_c": 80, "stall_s": 20}. Python 3.8 compatible (the robot's interpreter).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import socket
+import time
+from pathlib import Path
+
+SOCKET_PATH = '/run/robotd.sock'
+CONFIG_PATH = Path('/etc/robot/servo-guard.json')
+MAX_LINE_BYTES = 1 << 20
+
+# ponytail: thresholds come from one incident (neck stalled at 5-7 % load,
+# 0.10-0.14 rad error, 91 °C) and resting telemetry (0-2 % load, ~0 rad error).
+# They are the calibration knobs: tune in /etc/robot/servo-guard.json after
+# watching `--dry-run` logs while the robot walks and stands.
+DEFAULTS = {
+    'warn_c': 70.0,
+    'trip_c': 80.0,
+    'hot_s': 10.0,
+    'stall_load_pct': 4.0,
+    'stall_error_rad': 0.08,
+    'stall_s': 20.0,
+    'rearm_s': 30.0,
+    'hz': 5,
+}
+
+JOINT_NAMES = (
+    'left_hip_yaw', 'left_hip_roll', 'left_hip_pitch', 'left_knee', 'left_ankle',
+    'neck_pitch', 'head_pitch', 'head_yaw', 'head_roll', 'mouth',
+    'right_hip_yaw', 'right_hip_roll', 'right_hip_pitch', 'right_knee', 'right_ankle',
+)
+
+
+def load_settings(path=CONFIG_PATH):
+    settings = dict(DEFAULTS)
+    try:
+        overrides = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return settings
+    if not isinstance(overrides, dict) or set(overrides) - set(DEFAULTS):
+        raise ValueError('unknown or malformed keys in %s' % path)
+    for key, value in overrides.items():
+        if type(value) not in (int, float) or value <= 0:
+            raise ValueError('%s must be a positive number' % key)
+        settings[key] = float(value)
+    if not settings['warn_c'] < settings['trip_c'] <= 110:
+        raise ValueError('need warn_c < trip_c <= 110')
+    return settings
+
+
+def joint_name(index):
+    return JOINT_NAMES[index] if index < len(JOINT_NAMES) else 'joint%d' % index
+
+
+class Guard:
+    """Pure decision logic: feed it robot.state frames, it says when to cut torque."""
+
+    def __init__(self, settings):
+        self.s = settings
+        self.hot_since = {}
+        self.stall_since = {}
+        self.warned = set()
+        self.last_trip = None
+
+    def update(self, state, now):
+        """Return a trip reason string, or None. Logs warnings as a side effect."""
+        servos = state.get('servo_status') or []
+        joints = state.get('joints') or []
+        targets = state.get('targets') or []
+        reason = None
+        for i, servo in enumerate(servos):
+            name = joint_name(i)
+            temp = servo.get('temperature')
+            if isinstance(temp, (int, float)):
+                if temp >= self.s['warn_c'] and i not in self.warned:
+                    logging.warning('%s is hot: %.0f °C', name, temp)
+                    self.warned.add(i)
+                elif temp < self.s['warn_c'] - 5:
+                    self.warned.discard(i)
+                if temp >= self.s['trip_c']:
+                    since = self.hot_since.setdefault(i, now)
+                    if now - since >= self.s['hot_s']:
+                        reason = reason or '%s at %.0f °C for %.0f s' % (name, temp, now - since)
+                else:
+                    self.hot_since.pop(i, None)
+
+            load = servo.get('load_percent')
+            error = (abs(targets[i] - joints[i])
+                     if i < len(targets) and i < len(joints) else 0.0)
+            stalled = (isinstance(load, (int, float))
+                       and abs(load) >= self.s['stall_load_pct']
+                       and error >= self.s['stall_error_rad']
+                       and not servo.get('moving'))
+            if stalled:
+                since = self.stall_since.setdefault(i, now)
+                if now - since >= self.s['stall_s']:
+                    reason = reason or '%s stalled (load %.1f %%, error %.2f rad) for %.0f s' % (
+                        name, load, error, now - since)
+            else:
+                self.stall_since.pop(i, None)
+
+        if reason is None:
+            return None
+        if self.last_trip is not None and now - self.last_trip < self.s['rearm_s']:
+            return None
+        self.last_trip = now
+        # Start the clocks again: a joint that is still hot after the cut must
+        # stay hot for another full window before the next trip.
+        self.hot_since.clear()
+        self.stall_since.clear()
+        return reason
+
+
+def rpc(method, params=None, timeout=30.0, path=SOCKET_PATH):
+    request = dict(jsonrpc='2.0', id=1, method=method)
+    if params is not None:
+        request['params'] = params
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(timeout)
+        conn.connect(path)
+        conn.sendall((json.dumps(request) + '\n').encode())
+        buffer = bytearray()
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                raise ConnectionError('robotd closed the connection')
+            buffer.extend(data)
+            while b'\n' in buffer:
+                line, _, rest = bytes(buffer).partition(b'\n')
+                buffer = bytearray(rest)
+                message = json.loads(line)
+                if message.get('id') == 1:
+                    if message.get('error') is not None:
+                        raise RuntimeError(str(message['error']))
+                    return message.get('result')
+
+
+def frames(hz, path=SOCKET_PATH):
+    """Yield robot.state params forever; raises on disconnect or 3 s silence."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(3)
+        conn.connect(path)
+        request = dict(jsonrpc='2.0', id=1, method='robot.subscribe', params=dict(hz=int(hz)))
+        conn.sendall((json.dumps(request) + '\n').encode())
+        buffer = bytearray()
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                raise ConnectionError('robotd closed the subscription')
+            buffer.extend(data)
+            if len(buffer) > MAX_LINE_BYTES:
+                raise ValueError('robotd frame too large')
+            while b'\n' in buffer:
+                line, _, rest = bytes(buffer).partition(b'\n')
+                buffer = bytearray(rest)
+                message = json.loads(line)
+                if message.get('error') is not None:
+                    raise RuntimeError('subscribe refused: %s' % message['error'])
+                if message.get('method') == 'robot.state':
+                    yield message.get('params') or {}
+
+
+def cut_torque(reason, dry_run):
+    if dry_run:
+        logging.warning('DRY RUN, would cut torque: %s', reason)
+        return
+    logging.error('cutting joint torque: %s', reason)
+    try:
+        result = rpc('robot.emergencyRelax')
+    except (OSError, RuntimeError, ValueError) as error:
+        logging.error('emergencyRelax failed (%s); falling back to robot.relax', error)
+        result = rpc('robot.relax', timeout=5)
+    logging.warning('robotd answered: %s', json.dumps(result, ensure_ascii=False))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--config', type=Path, default=CONFIG_PATH)
+    parser.add_argument('--socket', default=SOCKET_PATH)
+    parser.add_argument('--dry-run', action='store_true', help='log trips without cutting torque')
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    settings = load_settings(args.config)
+    logging.info('servo guard %s: %s', 'dry run' if args.dry_run else 'armed',
+                 json.dumps(settings, sort_keys=True))
+    guard = Guard(settings)
+    while True:
+        try:
+            for state in frames(settings['hz'], args.socket):
+                reason = guard.update(state, time.monotonic())
+                if reason:
+                    cut_torque(reason, args.dry_run)
+        except (OSError, ValueError, RuntimeError) as error:
+            logging.warning('robotd stream lost (%s); retrying in 2 s', error)
+            time.sleep(2)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
