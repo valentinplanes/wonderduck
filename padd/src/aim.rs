@@ -21,7 +21,7 @@ pub struct AimParams {
     #[arg(long = "aim-deadband", default_value_t = 0.10)]
     pub deadband: f64,
     /// Head yaw (rad) at which the body turns at full speed toward the head.
-    #[arg(long = "aim-full-turn", default_value_t = 0.70)]
+    #[arg(long = "aim-full-turn", default_value_t = 1.0)]
     pub full_turn: f64,
 }
 

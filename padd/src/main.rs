@@ -625,6 +625,8 @@ fn run_session(
     );
     // The trunk heading last tick, to turn the head back by what the body turned (aim mode).
     let mut last_body_yaw: Option<f64> = None;
+    // Whether padd asked the body to turn last tick; only then is the gaze counter-turned.
+    let mut follow_turning = false;
     let mut head_lead = aim::HeadLead::default();
     let mut head_feedback: Option<head_feedback::HeadFeedback> = None;
     let mut center_sticks = false;
@@ -1072,7 +1074,14 @@ fn run_session(
         // head feedback it falls back to plain translation; X/B (Joy-Con Y/A) still turn.
         let head_yaw = head_drive.then_some(gaze.yaw);
         let (left_y, strafe, turn) = match head_yaw {
-            Some(yaw) => aim::drive(left_y, left_x, yaw, &args.aim),
+            Some(yaw) => {
+                // The body follows the gaze only while the player is steering: an untouched pad
+                // must never walk the robot, and an idle follow loop (body turns, gaze
+                // counter-turns, gait lags) oscillates.
+                let steering = raw_axes.iter().any(|v| f64::from(*v).abs() > args.deadzone);
+                let (forward, strafe, follow) = aim::drive(left_y, left_x, yaw, &args.aim);
+                (forward, strafe, if steering { follow } else { 0.0 })
+            }
             None if head_drive => (left_y, left_x, 0.0),
             None => (left_y, left_x, right_x),
         };
@@ -1127,6 +1136,7 @@ fn run_session(
         };
 
         frame.clear();
+        follow_turning = head_drive && turn != 0.0;
         let mut movement = digital.apply(limits.walk(left_y, strafe, turn), &walk_drive);
         movement.vyaw *= lead_gate;
         frame.push(proto::Call::RobotMove(movement));
@@ -1154,7 +1164,9 @@ fn run_session(
             // turns back. Measured (IMU), not commanded, so a robot that is not walking does not
             // see its head drift home.
             let body_yaw = feedback.body_quat(now).map(aim::body_yaw);
-            if let (Some(yaw), Some(previous)) = (body_yaw, last_body_yaw) {
+            // Only while padd itself turns the body: IMU drift, or the robot being handled,
+            // must not swing the gaze (and with it, the body).
+            if let (true, Some(yaw), Some(previous)) = (follow_turning, body_yaw, last_body_yaw) {
                 gaze.counter_turn(aim::heading_change(yaw, previous));
             }
             last_body_yaw = body_yaw;
