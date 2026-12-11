@@ -1,7 +1,7 @@
-# Reconnect a Joy-Con whose Bluetooth link stays up but whose reports stop (3 silent 1 s
-# windows, 5 s apart). joycond then needs the ZL+ZR (or ZL+L / ZR+R) gesture again.
+# Log and quack when a Joy-Con's Bluetooth link stays up but its reports stop (3 silent 1 s
+# windows, 5 s apart). It never disconnects one: that left Joy-Cons asleep until a button press.
 [Unit]
-Description=Reconnect stalled Joy-Cons
+Description=Report stalled Joy-Cons
 After=bluetooth.service joycond.service
 ConditionPathExists=/home/wonderduck/wonderduck/scripts/joycon.py
 

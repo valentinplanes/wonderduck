@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Pair, inspect, reconnect and forget Nintendo Joy-Cons through BlueZ.
 
-`watchdog` (root, wonderduck-joycon-watchdog.service) reconnects a Joy-Con whose
-link stays up but whose HID reports stop: seen on this duck after radio
+`watchdog` (root, wonderduck-joycon-watchdog.service) logs and quacks when a
+Joy-Con's link stays up but its HID reports stop: seen on this duck after radio
 trouble, and neither BlueZ nor hid-nintendo notices it.
 
 Needs the hid-nintendo driver and joycond (deploy/joycon/install.sh).  Runs as
@@ -318,51 +318,47 @@ def _count_reports(nodes, seconds):
     return counts
 
 
-def _reconnect(address):
-    dbus, bus, om = _bluez()
-    path, _ = _find(om, address)
-    if path is None:
-        return False, "no such Joy-Con"
+def stall_changes(strikes, strikes_needed, alerted):
+    """(newly stalled, recovered) MACs, given the current strikes and who was already reported."""
+    stalled = {mac for mac, n in strikes.items() if n >= strikes_needed}
+    return sorted(stalled - alerted), sorted(alerted - set(strikes))
+
+
+def _quack(tag="inquire"):
+    """Ask robotd to play a duck sound so someone near the robot notices."""
+    import socket
     try:
-        dbus.Interface(bus.get_object(BLUEZ, path), DEVICE).Disconnect()
-    except dbus.DBusException as e:
-        return False, e.get_dbus_message() or e.get_dbus_name()
-    time.sleep(2)
-    return _connect_retry(dbus, bus, path, 20)
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(2)
+            sock.connect("/run/robotd.sock")
+            sock.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "robot.sound",
+                                      "params": {"tag": tag}}) + "\n").encode())
+            sock.recv(4096)
+    except OSError:
+        pass
 
 
 def watchdog(interval=5.0, window=1.0, strikes_needed=3):
-    """A Joy-Con streams ~60-130 reports/s even untouched, so a silent window is a stall."""
-    strikes = {}
+    """Report Joy-Cons whose link is up but whose reports stopped; never disconnect them.
+
+    A Joy-Con streams ~60-130 reports/s even untouched, so three silent windows in a row is a
+    stall. The host disconnecting one used to leave it asleep until a button press (and dissolve
+    a dual pad), so the watchdog only logs and quacks; pressing a button or re-pairing is the
+    human's call.
+    """
+    strikes, alerted = {}, set()
     while True:
         strikes = update_strikes(strikes, _count_reports(hidraw_joycons(), window))
-        mac = pick_reconnect(strikes, strikes_needed, _offline_joycons())
-        if mac:
-            ok, error = _reconnect(mac)
-            print(json.dumps({"watchdog": "reconnect", "address": mac, "ok": ok, "error": error}), flush=True)
-            strikes.pop(mac)
+        stalled, recovered = stall_changes(strikes, strikes_needed, alerted)
+        for mac in stalled:
+            print(json.dumps({"watchdog": "stalled", "address": mac,
+                              "silent_s": strikes[mac] * interval}), flush=True)
+            _quack()
+            alerted.add(mac)
+        for mac in recovered:
+            print(json.dumps({"watchdog": "recovered", "address": mac}), flush=True)
+            alerted.discard(mac)
         time.sleep(interval)
-
-
-def pick_reconnect(strikes, strikes_needed, offline):
-    """One stalled Joy-Con to reconnect, or None.
-
-    joycond keeps a dual pad while one half reconnects but dissolves it once both are gone,
-    and a Joy-Con the host disconnects often sleeps until a button is pressed. So never
-    disconnect one while another paired Joy-Con is still offline.
-    """
-    if offline:
-        return None
-    due = sorted(m for m, n in strikes.items() if n >= strikes_needed)
-    return due[0] if due else None
-
-
-def _offline_joycons():
-    _, _, om = _bluez()
-    return [str(p.get("Address")) for i in om.GetManagedObjects().values()
-            if (p := i.get(DEVICE)) and str(p.get("Name", "")) in NAMES
-            and bool(p.get("Paired")) and not bool(p.get("Connected"))]
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
