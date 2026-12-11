@@ -69,6 +69,51 @@ pub fn drive(forward: f64, right: f64, head_yaw: f64, params: &AimParams) -> (f6
     (body_forward, body_right, -follow)
 }
 
+/// Raw [pitch, yaw] for the head at `pitch` counts and `offset` rad of yaw from centre.
+pub fn lead_head_position(pitch: u16, offset: f64) -> [u16; 2] {
+    let centre = f64::from(encode_position(HEAD_YAW_JOINT, 0.0).unwrap_or(2048));
+    let (min, max) = duck_control::hx::MANUAL_HEAD_POSITION_LIMITS[1];
+    [pitch, (centre + yaw_counts(offset)).round().clamp(f64::from(min), f64::from(max)) as u16]
+}
+
+/// Head-first turning ("look-at" lead): when a turn is asked for, the head swings toward it
+/// first and the body's turn ramps in as the head gets there; when the turn ends the head
+/// eases back to centre (overlapping action). Normal drive only; aim mode has its own follow.
+#[derive(Debug, Default)]
+pub struct HeadLead {
+    /// Current head yaw offset, rad, positive left.
+    yaw: f64,
+}
+
+/// Head yaw at a full turn command, rad.
+pub const LEAD_YAW: f64 = 0.5;
+/// How fast the head swings into the turn and back, rad/s (the servo is far quicker than the gait).
+const LEAD_RATE: f64 = 3.0;
+const RETURN_RATE: f64 = 1.2;
+
+impl HeadLead {
+    /// `turn` in stick sense (right positive). Returns the head yaw offset (None once settled at
+    /// centre, so the head is left alone) and the factor (0..1) to scale the body's turn by.
+    pub fn update(&mut self, turn: f64, dt: f64) -> (Option<f64>, f64) {
+        let target = -turn.clamp(-1.0, 1.0) * LEAD_YAW;
+        let rate = if target == 0.0 { RETURN_RATE } else { LEAD_RATE };
+        let step = rate * dt.max(0.0);
+        self.yaw += (target - self.yaw).clamp(-step, step);
+        let gate = if target == 0.0 {
+            1.0
+        } else {
+            // The body starts once the head has led part of the way, and only toward the head.
+            let along = self.yaw * target.signum();
+            (along / (target.abs() * 0.6)).clamp(0.0, 1.0)
+        };
+        let settled = target == 0.0 && self.yaw.abs() < 1e-3;
+        if settled {
+            self.yaw = 0.0;
+        }
+        ((!settled).then_some(self.yaw), gate)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +166,28 @@ mod tests {
     fn heading_change_wraps() {
         assert!(close(heading_change(3.1, -3.1), 3.1 + 3.1 - std::f64::consts::TAU));
         assert!(close(heading_change(0.2, 0.1), 0.1));
+    }
+
+    #[test]
+    fn head_leads_then_body_follows_then_head_returns() {
+        let mut lead = HeadLead::default();
+        // Idle: nothing to send, body unaffected.
+        assert_eq!(lead.update(0.0, 0.02), (None, 1.0));
+        // Turn right: head goes right (negative) first, body held back at the start.
+        let (yaw, gate) = lead.update(1.0, 0.02);
+        assert!(yaw.unwrap() < 0.0 && gate < 0.5);
+        for _ in 0..20 {
+            lead.update(1.0, 0.02);
+        }
+        let (yaw, gate) = lead.update(1.0, 0.02);
+        assert!(close(yaw.unwrap(), -LEAD_YAW) && gate == 1.0);
+        // Release: head eases back and is then left alone.
+        let (yaw, _) = lead.update(0.0, 0.02);
+        assert!(yaw.unwrap() > -LEAD_YAW && yaw.unwrap() < 0.0);
+        for _ in 0..50 {
+            lead.update(0.0, 0.02);
+        }
+        assert_eq!(lead.update(0.0, 0.02).0, None);
     }
 
     #[test]

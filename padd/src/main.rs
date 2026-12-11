@@ -629,6 +629,7 @@ fn run_session(
     let mut head_stick = HeadStick::default();
     // The trunk heading last tick, to turn the head back by what the body turned (aim mode).
     let mut last_body_yaw: Option<f64> = None;
+    let mut head_lead = aim::HeadLead::default();
     let mut head_feedback: Option<head_feedback::HeadFeedback> = None;
     let mut center_sticks = false;
     let mut rest_rearm_required = false;
@@ -1113,11 +1114,24 @@ fn run_session(
         }
         buttons_were_driving = buttons_driving;
 
+        // Outside head drive, a turn is led by the head: it swings toward the turn first and the
+        // body's turn ramps in behind it (see `aim::HeadLead`).
+        let (lead_yaw, lead_gate) = if head_drive {
+            head_lead = aim::HeadLead::default();
+            (None, 1.0)
+        } else {
+            let lead_turn = if digital.turn_left || digital.turn_right {
+                f64::from(i8::from(digital.turn_right) - i8::from(digital.turn_left))
+            } else {
+                turn
+            };
+            head_lead.update(lead_turn, period.as_secs_f64())
+        };
+
         frame.clear();
-        frame.push(proto::Call::RobotMove(digital.apply(
-            limits.walk(left_y, strafe, turn),
-            &walk_drive,
-        )));
+        let mut movement = digital.apply(limits.walk(left_y, strafe, turn), &walk_drive);
+        movement.vyaw *= lead_gate;
+        frame.push(proto::Call::RobotMove(movement));
         frame.push(proto::Call::RobotMouth(proto::MouthParams {
             open: mouth,
             repeat_sound: mouth_gesture.repeating(now),
@@ -1154,6 +1168,17 @@ fn run_session(
             }
         } else {
             last_body_yaw = None;
+            if let Some(offset) = lead_yaw {
+                let feedback = head_feedback.get_or_insert_with(|| {
+                    head_feedback::HeadFeedback::start(args.socket.clone())
+                });
+                if let Some([pitch, _]) = feedback.position(now) {
+                    frame.push(proto::Call::RobotHead(proto::HeadParams {
+                        raw_position: Some(aim::lead_head_position(pitch, offset)),
+                        ..Default::default()
+                    }));
+                }
+            }
         }
         frame.push(proto::Call::RobotAccessoryTrigger(proto::AccessoryTriggerParams { pressure: r2 }));
 
