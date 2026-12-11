@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use duck_control::hx::encode_position;
 use duck_control::manual_head::{FEEDBACK_TTL, measured_position};
 use duck_ipc_proto as proto;
 
@@ -87,7 +88,7 @@ fn subscribe(socket: &Path, latest: &Weak<Mutex<Sample>>) -> io::Result<()> {
         let position = (!state.safety.limp
             && !state.safety.fallen
             && matches!(state.policy.as_str(), "walk" | "stand" | "velstand"))
-        .then(|| measured_position(&state))
+        .then(|| commanded_position(&state).or_else(|| measured_position(&state)))
         .flatten();
         let quat = state.imu.as_ref().map(|imu| imu.quat);
         if let Some(latest) = latest.upgrade() {
@@ -96,4 +97,12 @@ fn subscribe(socket: &Path, latest: &Weak<Mutex<Sample>>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The head's commanded [pitch, yaw] counts. Head moves build on this, not on the measured
+/// position: the neck sags under gravity (~0.07 rad on pitch), so re-commanding where the head
+/// *is* every tick ratchets it down toward the floor.
+fn commanded_position(state: &proto::RobotState) -> Option<[u16; 2]> {
+    let target = |joint: usize| encode_position(joint, *state.targets.get(joint)?).ok();
+    Some([target(6)?, target(7)?])
 }
