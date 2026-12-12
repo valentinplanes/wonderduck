@@ -117,10 +117,9 @@ const fn bound_rest_position(mut position: [f64; NUM_JOINTS]) -> [f64; NUM_JOINT
 /// in 235/239 frames, 2.5–3.4 % load: the buzz). Closed is therefore commanded ~14 counts open
 /// of 2048 (0.022 rad, raw ≈ 2034), just past where the shut beak really sits. Re-measure on
 /// another duck: watch `servo_status[9]` with the beak shut and set this just past its raw.
-/// 2026-12-12: 0.022 rad (1.26°) still pushed: with torque off the shut beak sits at 1.32–1.58°,
-/// so whenever the joints were powered it pressed 1–3 % against the stop and buzzed, worst in
-/// two 1–2 s bursts during the rest sequence. 0.030 rad (1.72°) is just open of that.
-pub const MOUTH_CLOSED: f64 = 0.030;
+/// 2026-12-12: no value settles it: powered, the beak stops 3–5 counts open of any closed goal
+/// and pushes 2.6 % forever (0.030 rad tried). robotd now holds a shut beak where it rests.
+pub const MOUTH_CLOSED: f64 = 0.022;
 pub const MOUTH_OPEN: f64 = 39.375 * std::f64::consts::PI / 180.0;
 
 /// Mechanical travel for every joint, indexed as [`JOINT_NAMES`].

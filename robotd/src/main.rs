@@ -4731,6 +4731,7 @@ async fn control_loop<T: RobotIo>(
     let mut person_mouth: Option<PersonMouthCall> = None;
     let mut person_follow_call = coordinated_tracking::PersonFollowCall::default();
     let mut mouth_close_until = None;
+    let mut mouth_rest: Option<f64> = None;
     let mut coordinated_initial_head = coordinated_tracking::InitialHead::default();
     let mut coordinated_tracking_sequence = None;
     let mut pickup_action_completed = None;
@@ -7823,6 +7824,21 @@ async fn control_loop<T: RobotIo>(
                 person_mouth = None;
             }
         }
+        // ponytail: a powered beak never settles on a closed goal: it stops 3-5 counts open
+        // and pushes ~2.6 % forever, an audible buzz. A shut beak is held where it rests;
+        // re-latched past 2 counts. Opening, and the 450 ms close after it, still drive it.
+        let mouth = duck_control::model::MOUTH_INDEX;
+        let closed = duck_control::model::MOUTH_CLOSED;
+        let measured = fresh.as_ref().map(|sample| sample.positions[mouth]).filter(|v| v.is_finite());
+        mouth_rest = match measured {
+            Some(m) if jaw.is_none() && targets[mouth] <= closed + 1e-9 => Some(mouth_rest
+                .filter(|held| (m - held).abs() <= 2.0 * std::f64::consts::TAU / 4096.0)
+                .unwrap_or(m)),
+            _ => None,
+        };
+        if let Some(held) = mouth_rest {
+            targets[mouth] = held.clamp(closed, closed + 0.03);
+        }
         read_timing.mark_stage(4);
         last_targets = targets;
         let apply_start_t_ns = proto::clock::monotonic_ns();
@@ -7846,8 +7862,11 @@ async fn control_loop<T: RobotIo>(
                         let Some(frame) = playback.pending_frame() else {
                             return Ok(duck_control::safety::Applied::default());
                         };
+                        let mut frame_targets = frame.targets;
+                        if mouth_rest.is_some() && let Some(goal) = frame_targets[mouth].as_mut()
+                            && *goal <= closed + 1e-9 { *goal = targets[mouth]; }
                         let applied = safety.apply_timed_frame(
-                            &frame.targets, &frame.accessories, frame.duration_ms, targets, hold, gain,
+                            &frame_targets, &frame.accessories, frame.duration_ms, targets, hold, gain,
                         )?;
                         if !applied.limited_by(duck_control::safety::Limit::NotFinite) {
                             playback.confirm_sent(Instant::now());
