@@ -5553,6 +5553,8 @@ async fn control_loop<T: RobotIo>(
         }
         if let Some(fresh) = fresh.as_ref() {
             if policy_owns_motion {
+                safety.set_seated(controller.as_ref()
+                    .is_some_and(|c| c.is_sitting() || c.seat_transition_active()));
                 safety.observe(fresh, period);
             }
             if coordinated_active {
