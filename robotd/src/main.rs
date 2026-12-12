@@ -6773,7 +6773,9 @@ async fn control_loop<T: RobotIo>(
                         // break a move that was working.
                         && controller
                             .as_ref()
-                            .is_some_and(|c| (!c.busy() || c.skill_recovering()) && !c.is_sitting());
+                            .is_some_and(|c| {
+                                (!c.busy() || c.skill_recovering() || c.clip_active()) && !c.is_sitting()
+                            });
                     match fresh.as_ref() {
                         Some(fresh) if eligible && safety.imu_ready() => {
                             if falling.observe(&fresh.imu, period) {
@@ -6784,6 +6786,11 @@ async fn control_loop<T: RobotIo>(
                                     gain = params.safety.gain_limp,
                                     "falling — going limp to land soft"
                                 );
+                                // A clip that was running stops here: it would otherwise
+                                // resume driving a robot on the floor when the pose ends.
+                                if let Some(controller) = controller.as_mut() {
+                                    controller.cancel_scripted_actions();
+                                }
                                 limp_fall = LimpFall::Limp {
                                     since: tick_start,
                                     landing: Landing::default(),

@@ -710,6 +710,12 @@ impl Controller {
         Some(name)
     }
 
+    /// A clock-driven clip is running. It keeps the robot on its feet by design, unlike a
+    /// roulade, a ground pick or a sit, so the fall reflex stays on under it.
+    pub fn clip_active(&self) -> bool {
+        self.active.is_some_and(|active| self.policy.skill_time_phase(active.index).is_some())
+    }
+
     pub fn skill_recovering(&self) -> bool {
         self.skill_recovery.is_some()
     }
