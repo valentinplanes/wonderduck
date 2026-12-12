@@ -328,6 +328,53 @@ fn parse_joint_home(
     Ok(home)
 }
 
+/// The primary joint reference and each loaded network's own, as [`Policy::joint_homes`] returns them.
+pub type JointHomes = ([f64; crate::model::NUM_JOINTS], Vec<(Net, [f64; crate::model::NUM_JOINTS])>);
+
+/// Largest per-joint distance (rad) allowed between a network's HOME and the primary one when
+/// a bundle mixes references. MicroDuck's and WonderDuck's standing poses differ by at most
+/// 0.07 rad; a wrong joint layout or a corrupt reference differs by far more.
+pub const MAX_HOME_SPREAD: f64 = 0.15;
+
+/// The single reference every network agrees on, within 1e-6.
+fn common_home(
+    homes: &[(Net, [f64; crate::model::NUM_JOINTS])],
+) -> Result<[f64; crate::model::NUM_JOINTS], PolicyError> {
+    let (_, first) = homes
+        .first()
+        .ok_or_else(|| PolicyError::JointContract("no network supplies HOME".into()))?;
+    if homes
+        .iter()
+        .any(|(_, home)| home.iter().zip(first).any(|(a, b)| (a - b).abs() > 1e-6))
+    {
+        return Err(PolicyError::JointContract(
+            "loaded networks use different HOME references".into(),
+        ));
+    }
+    Ok(*first)
+}
+
+/// The first network's reference, once every other one is within [`MAX_HOME_SPREAD`] of it.
+fn primary_home(
+    homes: &[(Net, [f64; crate::model::NUM_JOINTS])],
+) -> Result<[f64; crate::model::NUM_JOINTS], PolicyError> {
+    let (_, primary) = homes
+        .first()
+        .ok_or_else(|| PolicyError::JointContract("no network supplies HOME".into()))?;
+    for (net, home) in homes {
+        for (joint, (a, b)) in home.iter().zip(primary).enumerate() {
+            if (a - b).abs() > MAX_HOME_SPREAD {
+                return Err(PolicyError::JointContract(format!(
+                    "{net:?} HOME differs from the primary reference by {:.3} rad on {} (limit {MAX_HOME_SPREAD})",
+                    (a - b).abs(),
+                    crate::model::JOINT_NAMES[joint],
+                )));
+            }
+        }
+    }
+    Ok(*primary)
+}
+
 impl Policy {
     /// Identity of the exact bytes used to construct this network's live session.
     pub fn network_identity(&self, net: Net) -> Option<(&Path, [u8; 32])> {
@@ -342,19 +389,21 @@ impl Policy {
         Some((&network.path, network.digest))
     }
 
-    /// Read the named joint reference used by every network in a custom bundle.
-    /// The caller opts in; the standard robot keeps its established calibration.
-    pub fn joint_home(&self) -> Result<[f64; crate::model::NUM_JOINTS], PolicyError> {
-        let mut home = None;
-        let networks = self
-            .walk
-            .iter()
-            .chain(self.velstand.iter())
-            .chain(self.stand.iter())
-            .chain(self.sitstand.iter())
-            .chain(self.ground_pick.iter())
-            .chain(self.skills.iter());
-        for network in networks {
+    /// Each loaded network's declared HOME, in selection order (walk first, skills last).
+    fn network_homes(&self) -> Result<Vec<(Net, [f64; crate::model::NUM_JOINTS])>, PolicyError> {
+        let base = [
+            (Net::Walk, self.walk.as_ref()),
+            (Net::Velstand, self.velstand.as_ref()),
+            (Net::Stand, self.stand.as_ref()),
+            (Net::SitStand, self.sitstand.as_ref()),
+            (Net::GroundPick, self.ground_pick.as_ref()),
+        ];
+        let networks = base
+            .into_iter()
+            .filter_map(|(net, network)| network.map(|network| (net, network)))
+            .chain(self.skills.iter().enumerate().map(|(index, network)| (Net::Skill(index), network)));
+        let mut homes = Vec::new();
+        for (net, network) in networks {
             let metadata = network
                 .session
                 .metadata()
@@ -365,20 +414,27 @@ impl Policy {
             let encoded = metadata
                 .custom("default_joint_pos")
                 .ok_or_else(|| PolicyError::JointContract("missing default_joint_pos".into()))?;
-            let candidate = parse_joint_home(&names, &encoded)?;
-            if home.is_some_and(|previous: [f64; crate::model::NUM_JOINTS]| {
-                previous
-                    .iter()
-                    .zip(candidate)
-                    .any(|(a, b)| (a - b).abs() > 1e-6)
-            }) {
-                return Err(PolicyError::JointContract(
-                    "loaded networks use different HOME references".into(),
-                ));
-            }
-            home = Some(candidate);
+            homes.push((net, parse_joint_home(&names, &encoded)?));
         }
-        home.ok_or_else(|| PolicyError::JointContract("no network supplies HOME".into()))
+        Ok(homes)
+    }
+
+    /// Read the named joint reference used by every network in a custom bundle.
+    /// The caller opts in; the standard robot keeps its established calibration.
+    pub fn joint_home(&self) -> Result<[f64; crate::model::NUM_JOINTS], PolicyError> {
+        common_home(&self.network_homes()?)
+    }
+
+    /// Per-network joint references, for a bundle that mixes policies trained around slightly
+    /// different standing poses (a cousin robot's policy next to this robot's own).
+    ///
+    /// Returns the primary reference, the first loaded network's, and every network's own.
+    /// Each must stay within [`MAX_HOME_SPREAD`] of the primary on every joint, so a file for
+    /// another joint layout or with a corrupt reference is still refused.
+    pub fn joint_homes(&self) -> Result<JointHomes, PolicyError> {
+        let homes = self.network_homes()?;
+        let primary = primary_home(&homes)?;
+        Ok((primary, homes))
     }
 
     /// Load, validate and warm up.
@@ -955,4 +1011,36 @@ fn open_bytes(path: &Path, precision: bool, bytes: &[u8]) -> Result<Network, Pol
         completion_controlled,
         completed: false,
     })
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use crate::model::NUM_JOINTS;
+
+    fn home(value: f64) -> [f64; NUM_JOINTS] {
+        [value; NUM_JOINTS]
+    }
+
+    #[test]
+    fn a_shared_reference_is_required_unless_the_bundle_may_mix() {
+        let same = [(Net::Walk, home(0.1)), (Net::Stand, home(0.1 + 5e-7))];
+        assert_eq!(common_home(&same).unwrap(), home(0.1));
+        let mixed = [(Net::Walk, home(0.1)), (Net::SitStand, home(0.17))];
+        assert!(matches!(common_home(&mixed), Err(PolicyError::JointContract(m)) if m.contains("different HOME")));
+        assert_eq!(primary_home(&mixed).unwrap(), home(0.1));
+        assert!(common_home(&[]).is_err() && primary_home(&[]).is_err());
+    }
+
+    #[test]
+    fn a_reference_far_from_the_primary_is_refused_and_named() {
+        let mut far = home(0.1);
+        far[2] += MAX_HOME_SPREAD + 0.01;
+        let error = primary_home(&[(Net::Walk, home(0.1)), (Net::Skill(1), far)]).unwrap_err();
+        let PolicyError::JointContract(message) = error else { panic!("wrong error kind") };
+        assert!(message.contains("Skill(1)") && message.contains(crate::model::JOINT_NAMES[2]), "{message}");
+        let mut near = home(0.1);
+        near[2] += MAX_HOME_SPREAD - 0.01;
+        assert!(primary_home(&[(Net::Walk, home(0.1)), (Net::Skill(1), near)]).is_ok());
+    }
 }

@@ -730,6 +730,10 @@ pub struct PolicyParams {
     pub head_lowpass: Option<f64>,
     /// Same, for the ten leg joints. Walking default 0.7.
     pub legs_lowpass: Option<f64>,
+    /// Let each network use the standing pose its own file declares, instead of refusing a set
+    /// whose files declare different ones. For trying a cousin robot's policy next to this
+    /// robot's own; each pose must stay within 0.15 rad of the first network's. Default false.
+    pub per_policy_home: bool,
     /// One ground-pick cycle, seconds. The move ends at the set's `end_phase`.
     /// Absent resolves from the installed set's phase-encoded
     /// entry, then 4.0 seconds.
@@ -1305,6 +1309,7 @@ pub struct ResolvedPolicy {
     pub gain: u16,
     pub head_lowpass: Option<f64>,
     pub legs_lowpass: Option<f64>,
+    pub per_policy_home: bool,
     pub ground_pick_period: f64,
     /// Fraction of the cycle at which the ground pick hands back.
     pub ground_pick_end_phase: f64,
@@ -1477,6 +1482,7 @@ impl PolicyParams {
             gain: self.gain,
             head_lowpass: Some(self.head_lowpass.unwrap_or(0.5)).filter(|a| *a < 1.0),
             legs_lowpass: Some(self.legs_lowpass.unwrap_or(0.7)).filter(|a| *a < 1.0),
+            per_policy_home: self.per_policy_home,
             ground_pick_period: self
                 .ground_pick_period
                 .or(pick.map(|t| t.period_s))
@@ -1574,6 +1580,7 @@ impl Default for PolicyParams {
             gain: 200,
             head_lowpass: None,
             legs_lowpass: None,
+            per_policy_home: false,
             ground_pick_period: None,
             ground_pick_end_phase: None,
             ground_pick_action_scale: None,

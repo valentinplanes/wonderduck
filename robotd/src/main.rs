@@ -4384,7 +4384,17 @@ fn try_controller_with_candidate(
                         ));
                     }
                 }
-                let home = policy.joint_home()?;
+                // By default every network must declare one reference. With `per_policy_home`
+                // each keeps its own, bounded around the first network's.
+                let (home, net_homes) = if policy_cfg.per_policy_home {
+                    let (home, net_homes) = policy.joint_homes()?;
+                    for (net, own) in net_homes.iter().filter(|(_, own)| *own != home) {
+                        tracing::warn!(network = ?net, home = ?own, "network runs on its own joint HOME");
+                    }
+                    (home, net_homes)
+                } else {
+                    (policy.joint_home()?, Vec::new())
+                };
                 if expected_home.is_some_and(|expected| expected != home) {
                     return Err(PolicyError::JointContract(
                         "HOME changed; stop and restart robotd before using this bundle".into(),
@@ -4410,7 +4420,7 @@ fn try_controller_with_candidate(
                 );
                 let home_target = duck_control::hx::home_target();
                 tracing::info!(home = ?home_target, "physical HOME target configured");
-                Ok(Some(Controller::new(policy, tuning, skills, home, home_target)))
+                Ok(Some(Controller::new(policy, tuning, skills, home, home_target).with_net_homes(net_homes)))
             }
             Err(e) => Err(e),
         }

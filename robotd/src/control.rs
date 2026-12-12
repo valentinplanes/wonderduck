@@ -272,6 +272,12 @@ pub struct Controller {
     home: [f64; NUM_JOINTS],
     /// Physical pose held when no loaded network owns the robot.
     home_target: [f64; NUM_JOINTS],
+    /// Each network's own reference when the bundle mixes them (`[policy] per_policy_home`).
+    /// Empty, the default, means every network uses `home`.
+    net_homes: Vec<(Net, [f64; NUM_JOINTS])>,
+    /// The reference `last_action` is expressed against. `None` while the history is a fresh
+    /// zero, which belongs to whichever network runs next.
+    action_home: Option<[f64; NUM_JOINTS]>,
     tuning: Tuning,
     skills: SkillTuning,
     /// Raw previous policy output, which the observation feeds back. Raw, not scaled: the
@@ -342,6 +348,8 @@ impl Controller {
             precision_motion: None,
             home,
             home_target,
+            net_homes: Vec::new(),
+            action_home: None,
             tuning,
             skills,
             last_action: [0.0; ACTION_LEN],
@@ -359,6 +367,19 @@ impl Controller {
 
     pub fn home(&self) -> [f64; NUM_JOINTS] {
         self.home
+    }
+
+    /// Let each network read and command the joints around its own declared reference.
+    pub fn with_net_homes(mut self, homes: Vec<(Net, [f64; NUM_JOINTS])>) -> Self {
+        self.net_homes = homes;
+        self
+    }
+
+    /// The reference of the network that will actually run for `net`: its own when the bundle
+    /// mixes references, following the same fallback to walking as `Policy::infer`.
+    fn home_of(&self, net: Net) -> [f64; NUM_JOINTS] {
+        let find = |wanted: Net| self.net_homes.iter().find(|(net, _)| *net == wanted).map(|(_, home)| *home);
+        find(net).or_else(|| find(Net::Walk)).unwrap_or(self.home)
     }
 
     pub fn home_target(&self) -> [f64; NUM_JOINTS] {
@@ -414,6 +435,7 @@ impl Controller {
         if self.precision_motion.is_some() {
             self.policy.reset();
             self.last_action = from.last_action;
+            self.action_home = from.action_home;
             self.previous = from.previous;
             self.last_net = None;
         }
@@ -496,6 +518,7 @@ impl Controller {
     pub fn carry_over(&mut self, from: &Controller) {
         self.policy.carry_over(&from.policy);
         self.last_action = from.last_action;
+        self.action_home = from.action_home;
         self.previous = from.previous;
         self.ground_pick = from.ground_pick;
         self.active = from.active;
@@ -526,6 +549,7 @@ impl Controller {
         self.roll_heading.clear();
         self.cancel_scripted_actions();
         self.last_action = [0.0; ACTION_LEN];
+        self.action_home = None;
         self.previous = None;
     }
 
@@ -553,6 +577,7 @@ impl Controller {
     pub fn settle_then_rise(&mut self, pose: &[f64; NUM_JOINTS]) {
         let offsets = std::array::from_fn(|joint| pose[joint] - self.home[joint]);
         self.last_action = Observation::gather_action(&offsets);
+        self.action_home = Some(self.home);
         self.previous = Some(*pose);
         self.sit = Sit::Settling { remaining: self.skills.sitstand_ramp_s };
     }
@@ -810,6 +835,7 @@ impl Controller {
             self.policy.reset();
             if roll_phase.is_some_and(|phase| !phase.holds_inverted()) {
                 self.last_action.fill(0.0);
+                self.action_home = None;
             }
         }
         if roll_phase.is_some_and(|phase| phase.holds_inverted()) {
@@ -827,6 +853,7 @@ impl Controller {
                 };
                 self.last_action[index] = (target - self.home[joint]) as f32;
             }
+            self.action_home = Some(self.home);
         }
         Ok(true)
     }
@@ -1120,13 +1147,22 @@ impl Controller {
 
         self.last_net = Some(net);
 
+        // A network reads joint angles, its own previous output and its targets around its own
+        // reference. When the history was written against another one, shift it so the targets
+        // it stands for do not move.
+        let home = self.home_of(net);
+        if let Some(from) = self.action_home.filter(|from| *from != home) {
+            rebase_action(&mut self.last_action, &from, &home);
+        }
+        self.action_home = Some(home);
+
         let mut observation_imu = sensors.imu;
         if let Some(gravity) = observation_gravity { observation_imu.gravity = gravity; }
         let mut observation = Observation::build(
             &observation_imu,
             &sensors.positions,
             &sensors.velocities,
-            &self.home,
+            &home,
             &self.last_action,
             &effective,
         );
@@ -1225,7 +1261,7 @@ impl Controller {
         let offsets = Observation::scatter_action(&action);
         let mut targets = [0.0; NUM_JOINTS];
         for joint in 0..NUM_JOINTS {
-            targets[joint] = self.home[joint] + scale * offsets[joint];
+            targets[joint] = home[joint] + scale * offsets[joint];
         }
 
         if self.roll_phase.is_none()
@@ -1310,6 +1346,7 @@ impl Controller {
             trace.action = Some(action);
         }
         self.last_action = action;
+        self.action_home = Some(self.home);
         self.last_net = None;
         let offsets = Observation::scatter_action(&action);
         let targets = std::array::from_fn(|joint| self.home[joint] + offsets[joint]);
@@ -1320,6 +1357,15 @@ impl Controller {
 
 /// Match the controller HOME to the displacement policy at the same precision used
 /// by ordinary policy bundles.
+/// Re-express a raw action history against another joint reference: the joint offsets it
+/// stands for, measured from `from`, become the same absolute angles measured from `to`.
+fn rebase_action(action: &mut [f32; ACTION_LEN], from: &[f64; NUM_JOINTS], to: &[f64; NUM_JOINTS]) {
+    let shift: [f64; NUM_JOINTS] = std::array::from_fn(|joint| from[joint] - to[joint]);
+    for (value, shift) in action.iter_mut().zip(Observation::gather_action(&shift)) {
+        *value += shift;
+    }
+}
+
 fn check_precision_home(
     home: &[f64; NUM_JOINTS],
     precision_home: &[f64; NUM_JOINTS],
@@ -1523,5 +1569,100 @@ mod skill_tests {
         assert_eq!(controller.expire_skill(deadline, sensors.positions), None);
         controller.active.as_mut().unwrap().remaining = 0.0;
         assert_eq!(step(&mut controller, &sensors), "roll");
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use duck_control::Sensors;
+    use duck_control::model::MOUTH_INDEX;
+    use duck_control::policy::PolicyPaths;
+    use std::path::Path;
+
+    #[test]
+    fn rebasing_the_action_history_keeps_its_targets_in_place() {
+        let from: [f64; NUM_JOINTS] = std::array::from_fn(|joint| 0.1 * joint as f64);
+        let to: [f64; NUM_JOINTS] = std::array::from_fn(|joint| from[joint] + 0.05);
+        let mut action = [0.25f32; ACTION_LEN];
+        let before = Observation::scatter_action(&action);
+        rebase_action(&mut action, &from, &to);
+        let after = Observation::scatter_action(&action);
+        for joint in (0..NUM_JOINTS).filter(|joint| *joint != MOUTH_INDEX) {
+            assert!((from[joint] + before[joint] - (to[joint] + after[joint])).abs() < 1e-6);
+        }
+    }
+
+    /// `feedforward.onnx` declares one standing pose and echoes the first observation slots;
+    /// `other_home.onnx` declares that pose + 0.05 rad on every joint and echoes the
+    /// joint-position block, so its action shows which reference the controller used.
+    #[test]
+    #[ignore = "requires ONNX Runtime >= 1.23"]
+    fn each_network_reads_and_commands_around_its_own_home_when_asked() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let load = || Policy::load(&PolicyPaths {
+            walk: None,
+            velstand: None,
+            stand: Some(fixtures.join("feedforward.onnx")),
+            sitstand: Some(fixtures.join("other_home.onnx")),
+            ground_pick: None,
+            skills: vec![],
+        }, 0.05).unwrap();
+
+        // The default contract still refuses a set that mixes references.
+        assert!(matches!(load().joint_home(), Err(PolicyError::JointContract(m)) if m.contains("different HOME")));
+
+        let policy = load();
+        let (home, net_homes) = policy.joint_homes().unwrap();
+        let other = net_homes.iter().find(|(net, _)| *net == Net::SitStand).unwrap().1;
+        assert!((other[0] - home[0] - 0.05).abs() < 1e-9);
+        let tuning = Tuning { head_lowpass: None, legs_lowpass: None, ..Tuning::default() };
+        let mut controller = Controller::new(policy, tuning, SkillTuning::default(), home, home)
+            .with_net_homes(net_homes);
+        let sensors = Sensors { positions: home, ..Sensors::default() };
+        let mut trace = PolicyTrace::default();
+        let step = |controller: &mut Controller, trace: &mut PolicyTrace| {
+            controller.step_with_trace(&sensors, &Command::default(), false, 0.02, 1.0, Some(trace)).unwrap()
+        };
+
+        // Standing network, robot at its HOME: it observes zero joint offsets.
+        assert_eq!(step(&mut controller, &mut trace).label, "stand");
+        assert!(trace.observation[6..20].iter().all(|value| value.abs() < 1e-6));
+        let stand_action = trace.action.unwrap();
+
+        // Sit-stand network, same robot pose: it observes -0.05 on every joint, sees the
+        // previous output shifted by the same amount, and its targets are built on its own HOME.
+        controller.sit_toggle().unwrap();
+        let sit = step(&mut controller, &mut trace);
+        assert_eq!(sit.label, "sit");
+        assert!(trace.observation[6..20].iter().all(|value| (value + 0.05).abs() < 1e-6));
+        for (slot, previous) in stand_action.iter().enumerate() {
+            assert!((trace.observation[34 + slot] - (previous - 0.05)).abs() < 1e-6);
+        }
+        // Its action is the echoed -0.05, so own HOME - 0.05 lands back on the measured pose.
+        for joint in (0..NUM_JOINTS).filter(|joint| *joint != MOUTH_INDEX) {
+            assert!((sit.targets[joint] - sensors.positions[joint]).abs() < 1e-6, "joint {joint}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ONNX Runtime >= 1.23"]
+    fn without_the_option_every_network_uses_the_shared_home() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let base = fixtures.join("feedforward.onnx");
+        let policy = Policy::load(&PolicyPaths {
+            walk: None, velstand: None, stand: Some(base.clone()), sitstand: Some(base), ground_pick: None, skills: vec![],
+        }, 0.05).unwrap();
+        let home = policy.joint_home().unwrap();
+        let mut controller = Controller::new(policy, Tuning::default(), SkillTuning::default(), home, home);
+        assert_eq!(controller.home_of(Net::SitStand), home);
+        let sensors = Sensors { positions: home, ..Sensors::default() };
+        let mut trace = PolicyTrace::default();
+        controller.step_with_trace(&sensors, &Command::default(), false, 0.02, 1.0, Some(&mut trace)).unwrap();
+        let stand_action = trace.action.unwrap();
+        controller.sit_toggle().unwrap();
+        controller.step_with_trace(&sensors, &Command::default(), false, 0.02, 1.0, Some(&mut trace)).unwrap();
+        // Same reference, so the history reaches the next network untouched.
+        assert_eq!(&trace.observation[34..48], &stand_action[..]);
     }
 }
