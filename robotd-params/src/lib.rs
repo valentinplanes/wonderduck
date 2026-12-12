@@ -717,6 +717,11 @@ pub struct PolicyParams {
     pub standing_action_scale: f64,
     /// Standing runs softer, at this fraction of `gain`.
     pub standing_gain_ratio: f64,
+    /// Turn the trunk IMU's reading about the forward axis by this many degrees before the
+    /// policy sees it: this robot's IMU board roll, which no calibration measures (the paired
+    /// pose calibration fixes roll at zero by construction). Set it to minus the roll the IMU
+    /// reports while the standing trunk is verified level. 0 = no correction.
+    pub imu_roll_trim_deg: f64,
     /// Position P gain while running.
     pub gain: u16,
     /// First-order low-pass on the head joint targets, `1.0` = pass-through. Default 0.5
@@ -1565,6 +1570,7 @@ impl Default for PolicyParams {
             standing_action_scale: 1.0,
             // The prototype's `--standing-kp-ratio`.
             standing_gain_ratio: 0.8,
+            imu_roll_trim_deg: 0.0,
             gain: 200,
             head_lowpass: None,
             legs_lowpass: None,

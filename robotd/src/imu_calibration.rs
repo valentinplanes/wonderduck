@@ -218,12 +218,57 @@ impl PoseCalibration {
             &self.alignments.i2c
         };
         let [w, x, y, z] = alignment.rotation_wxyz;
-        let rotation = kinematics::Quat::new(w, x, y, z);
-        sensors.imu.gyro = rotation.rotate(sensors.imu.gyro);
-        sensors.imu.gyro_unfiltered = rotation.rotate(sensors.imu.gyro_unfiltered);
-        sensors.imu.gravity = rotation.rotate(sensors.imu.gravity);
-        let [w, x, y, z] = sensors.imu.quat;
-        sensors.imu.quat = (kinematics::Quat::new(w, x, y, z) * rotation.conjugate()).wxyz();
-        sensors
+        rotate_imu(sensors, kinematics::Quat::new(w, x, y, z))
+    }
+}
+
+/// Express every IMU quantity in a frame turned by `rotation`.
+fn rotate_imu(mut sensors: Sensors, rotation: kinematics::Quat) -> Sensors {
+    sensors.imu.gyro = rotation.rotate(sensors.imu.gyro);
+    sensors.imu.gyro_unfiltered = rotation.rotate(sensors.imu.gyro_unfiltered);
+    sensors.imu.gravity = rotation.rotate(sensors.imu.gravity);
+    let [w, x, y, z] = sensors.imu.quat;
+    sensors.imu.quat = (kinematics::Quat::new(w, x, y, z) * rotation.conjugate()).wxyz();
+    sensors
+}
+
+/// The IMU board's roll about the trunk's forward axis, `[policy] imu_roll_trim_deg`.
+/// ponytail: one measured knob; a full mounting fit (pitch too) if a robot ever needs it.
+#[derive(Clone, Copy, Debug)]
+pub struct RollTrim(kinematics::Quat);
+
+impl RollTrim {
+    /// `None` for 0 or a non-finite value, so an untrimmed robot runs no extra rotation.
+    pub fn from_degrees(degrees: f64) -> Option<Self> {
+        (degrees.is_finite() && degrees != 0.0)
+            .then(|| Self(kinematics::Quat::from_axis_angle([1.0, 0.0, 0.0], degrees.to_radians())))
+    }
+
+    pub fn correct(&self, sensors: Sensors) -> Sensors {
+        rotate_imu(sensors, self.0)
+    }
+}
+
+/// Pose calibration, then the roll trim: everything between the IMU and the policy.
+pub fn align(pose: Option<&PoseCalibration>, trim: Option<RollTrim>, sensors: Sensors) -> Sensors {
+    let sensors = match pose { Some(pose) => pose.correct(sensors), None => sensors };
+    match trim { Some(trim) => trim.correct(sensors), None => sensors }
+}
+
+#[cfg(test)]
+mod roll_trim_tests {
+    use super::*;
+
+    /// The duck read gravity y = -0.0377 (−2.16° roll) with its trunk level: +2.16° levels it.
+    #[test]
+    fn positive_trim_levels_a_negative_roll_reading() {
+        let mut sensors = Sensors::default();
+        let roll = (-2.16f64).to_radians();
+        sensors.imu.gravity = [0.0, roll.sin(), -roll.cos()];
+        sensors.imu.quat = [1.0, 0.0, 0.0, 0.0];
+        let out = RollTrim::from_degrees(2.16).unwrap().correct(sensors);
+        assert!(out.imu.gravity[1].abs() < 1e-9, "{:?}", out.imu.gravity);
+        assert!((out.imu.gravity[2] + 1.0).abs() < 1e-9);
+        assert!(RollTrim::from_degrees(0.0).is_none());
     }
 }

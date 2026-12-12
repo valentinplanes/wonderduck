@@ -1004,6 +1004,7 @@ struct RobotState {
     status_journal: PathBuf,
     status_imu_length: u8,
     pose_calibration: Option<imu_calibration::PoseCalibration>,
+    roll_trim: Option<imu_calibration::RollTrim>,
     /// Epoch for every timestamp below. `Instant` so the clock cannot go backwards.
     started: Instant,
     ticks: AtomicU64,
@@ -1200,6 +1201,7 @@ impl RobotState {
             status_journal: PathBuf::new(),
             status_imu_length: 28,
             pose_calibration: None,
+            roll_trim: None,
             started: Instant::now(),
             ticks: AtomicU64::new(0),
             missed: AtomicU64::new(0),
@@ -1757,6 +1759,10 @@ async fn run_robotd() -> ExitCode {
         .measure_servo_read_time
         .store(args.measure_servo_read_time, Ordering::Relaxed);
     state.pose_calibration = pose_calibration.clone();
+    state.roll_trim = imu_calibration::RollTrim::from_degrees(params.policy.imu_roll_trim_deg);
+    if state.roll_trim.is_some() {
+        tracing::info!(degrees = params.policy.imu_roll_trim_deg, "IMU roll trim applied");
+    }
     state.exit_head_timing = ExitHeadTiming {
         first: Duration::from_millis(args.exit_head_30_ms),
         delay: Duration::from_millis(args.exit_head_31_ms.delay_ms),
@@ -3431,8 +3437,8 @@ fn coordinated_tracking_force_walk(
 fn publish_device_observation(state: &RobotState, observation: Option<proto::DeviceObservation>) {
     let Some(mut observation) = observation else { return };
     if state.devices_tx.receiver_count() == 0 { return; }
-    if let (Some(calibration), true, Some(quat), Some(gyro), Some(gravity)) = (
-        &state.pose_calibration,
+    if let (true, true, Some(quat), Some(gyro), Some(gravity)) = (
+        state.pose_calibration.is_some() || state.roll_trim.is_some(),
         observation.imu.valid,
         observation.imu.quaternion_wxyz,
         observation.imu.gyro_rad_s,
@@ -3443,7 +3449,7 @@ fn publish_device_observation(state: &RobotState, observation: Option<proto::Dev
         sensors.imu.gyro = gyro;
         sensors.imu.gyro_unfiltered = gyro;
         sensors.imu.gravity = gravity;
-        let corrected = calibration.correct(sensors).imu;
+        let corrected = imu_calibration::align(state.pose_calibration.as_ref(), state.roll_trim, sensors).imu;
         observation.imu.quaternion_wxyz = Some(corrected.quat);
         observation.imu.gyro_rad_s = Some(corrected.gyro);
         observation.imu.gravity = Some(corrected.gravity);
@@ -5173,10 +5179,7 @@ async fn control_loop<T: RobotIo>(
                     state.battery_v.store(smoothed.to_bits(), Ordering::Relaxed);
                 }
                 if let Some((sensors, sampled_ns)) = status_sensors(&observation, now_ns) {
-                    let sensors = match &state.pose_calibration {
-                        Some(calibration) => calibration.correct(sensors),
-                        None => sensors,
-                    };
+                    let sensors = imu_calibration::align(state.pose_calibration.as_ref(), state.roll_trim, sensors);
                     sensors_read_ns = sampled_ns;
                     hold = sensors.positions;
                     coast.sample(Some(sensors));
@@ -5410,10 +5413,7 @@ async fn control_loop<T: RobotIo>(
                         over_ms = read_finished.duration_since(tick_start + period).as_secs_f64() * 1000.0,
                         "bus read completed after cycle deadline");
                 }
-                let sensors = match &state.pose_calibration {
-                    Some(calibration) => calibration.correct(sensors),
-                    None => sensors,
-                };
+                let sensors = imu_calibration::align(state.pose_calibration.as_ref(), state.roll_trim, sensors);
                 status_measurement_still = sensors.velocities.iter().all(|v| v.is_finite() && v.abs() < 0.35)
                     && sensors.imu.gyro.iter().all(|v| v.is_finite() && v.abs() < 0.3);
                 state.consecutive_errors.store(0, Ordering::Relaxed);

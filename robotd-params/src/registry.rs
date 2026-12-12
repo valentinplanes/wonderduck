@@ -209,6 +209,11 @@ pub const REGISTRY: &[Entry] = &[
         "Standing runs at this fraction of gain",
     ),
     entry(
+        "policy.imu_roll_trim_deg",
+        Kind::Float,
+        "IMU roll correction, degrees; minus the roll read while level",
+    ),
+    entry(
         "policy.gain",
         Kind::Integer,
         "Servo position P gain while running",
