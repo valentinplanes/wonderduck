@@ -77,6 +77,14 @@ pub struct FallPredictorConfig {
     pub lookahead: Duration,
     /// How long the verdict must hold before it fires.
     pub debounce: Duration,
+    /// Angular-rate magnitude, rad/s, under which an upright second counts towards arming.
+    ///
+    /// The default (0.3) is quiet standing, which a walking robot never shows: one that
+    /// starts walking before it has stood still for a second, as after any skill, has no
+    /// fall reflex until it next stops. Hiwonder's walk measures up to 2.2 rad/s in the
+    /// replay simulator; 3.0 arms during walking and caught 26 of 26 simulated walking
+    /// falls with no alert in walking, standing or clips (lab/results/fall_detector_check.py).
+    pub arm_rate: f64,
 }
 
 impl Default for FallPredictorConfig {
@@ -86,6 +94,7 @@ impl Default for FallPredictorConfig {
             predicted_z: -0.5,
             lookahead: Duration::from_millis(300),
             debounce: Duration::from_millis(60),
+            arm_rate: STANDING_RATE,
         }
     }
 }
@@ -138,7 +147,7 @@ impl FallPredictor {
         if !self.armed {
             let rate_squared = imu.gyro.iter().map(|w| w * w).sum::<f64>();
             let upright = imu.gravity[2] < STANDING_GRAVITY_Z
-                && rate_squared < STANDING_RATE * STANDING_RATE;
+                && rate_squared < self.config.arm_rate * self.config.arm_rate;
             self.upright_for = if upright {
                 self.upright_for.saturating_add(dt)
             } else {
@@ -171,5 +180,31 @@ impl FallPredictor {
         self.falling_for = Duration::ZERO;
         self.upright_for = Duration::ZERO;
         self.armed = false;
+    }
+}
+
+#[cfg(test)]
+mod arm_rate_tests {
+    use super::*;
+
+    fn imu(gyro: [f64; 3], gravity: [f64; 3]) -> ImuData {
+        ImuData { gyro, gyro_unfiltered: gyro, gravity, quat: [1.0, 0.0, 0.0, 0.0] }
+    }
+
+    /// One second upright at walking rates, then a fast forward tip past 26 degrees.
+    fn fires(arm_rate: f64) -> bool {
+        let dt = Duration::from_millis(20);
+        let mut predictor = FallPredictor::new(FallPredictorConfig { arm_rate, ..Default::default() });
+        for _ in 0..60 {
+            assert!(!predictor.observe(&imu([0.0, 0.0, 1.5], [0.0, 0.0, -1.0]), dt));
+        }
+        let tipping = imu([0.0, 4.0, 0.0], [0.6, 0.0, -0.8]);
+        (0..5).any(|_| predictor.observe(&tipping, dt))
+    }
+
+    #[test]
+    fn a_walking_robot_arms_only_with_a_raised_arm_rate() {
+        assert!(!fires(FallPredictorConfig::default().arm_rate));
+        assert!(fires(3.0));
     }
 }
