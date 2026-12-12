@@ -394,6 +394,36 @@ fn held_by_joycond(_: &gilrs::Gamepad) -> bool {
     false
 }
 
+/// Nintendo pads (hid-nintendo) report face buttons by position: the bottom one, labelled B,
+/// comes in as `South`, where an Xbox pad has A. The banner and bindings name Xbox labels, so
+/// on a Joy-Con B sat the duck down (2026-12-12). Translate to the label printed on the pad.
+fn nintendo_pad(pad: &gilrs::Gamepad) -> bool {
+    pad.os_name().starts_with("Nintendo Switch")
+}
+
+fn by_label(nintendo: bool, button: Button) -> Button {
+    match (nintendo, button) {
+        (true, Button::East) => Button::South,
+        (true, Button::South) => Button::East,
+        (true, Button::North) => Button::West,
+        (true, Button::West) => Button::North,
+        (_, other) => other,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn joycon_face_buttons_follow_their_labels() {
+    // Physical A is the right button (East): it must act as A (South) does on an Xbox pad.
+    assert_eq!(by_label(true, Button::East), Button::South);
+    assert_eq!(by_label(true, Button::South), Button::East);
+    assert_eq!(by_label(true, Button::North), Button::West);
+    assert_eq!(by_label(false, Button::South), Button::South);
+    for button in [Button::South, Button::East, Button::North, Button::West] {
+        assert_eq!(by_label(true, by_label(true, button)), button);
+    }
+}
+
 fn is_active_button(button: Button) -> bool {
     matches!(
         button,
@@ -721,6 +751,7 @@ fn run_session(
         // Which bindable buttons went down this tick, by their config name. A list rather than
         // a flag apiece, because what each one runs is config now and this loop no longer knows.
         let mut pressed: Vec<&'static str> = Vec::new();
+        let nintendo = pad_id.and_then(|id| gilrs.connected_gamepad(id)).is_some_and(|pad| nintendo_pad(&pad));
         let mut button_activity = false;
         let mut pad_disconnected = false;
         while let Some(event) = gilrs.next_event() {
@@ -741,7 +772,7 @@ fn run_session(
                 _ => {}
             }
             match event.event {
-                gilrs::EventType::ButtonPressed(button, _) => match button {
+                gilrs::EventType::ButtonPressed(button, _) => match by_label(nintendo, button) {
                     // gilrs names the *bumpers* `LeftTrigger`/`RightTrigger`; the analog
                     // triggers are `LeftTrigger2`/`RightTrigger2`. Getting that backwards binds
                     // a skill to a control nobody presses.
@@ -1143,8 +1174,8 @@ fn run_session(
             backward: pad.is_pressed(Button::DPadDown),
             left: pad.is_pressed(Button::DPadLeft),
             right: pad.is_pressed(Button::DPadRight),
-            turn_left: pad.is_pressed(Button::West),
-            turn_right: pad.is_pressed(Button::East),
+            turn_left: pad.is_pressed(by_label(nintendo_pad(&pad), Button::West)),
+            turn_right: pad.is_pressed(by_label(nintendo_pad(&pad), Button::East)),
         };
         let buttons_driving = digital.active();
         if buttons_driving && !buttons_were_driving
