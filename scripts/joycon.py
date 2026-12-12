@@ -338,13 +338,27 @@ def _quack(tag="inquire"):
         pass
 
 
+def disconnect(address):
+    """Drop the BlueZ link to this Joy-Con; it reconnects on its next button press."""
+    dbus, bus, om = _bluez()
+    path, _ = _find(om, address)
+    if path is None:
+        return "no such Joy-Con"
+    try:
+        dbus.Interface(bus.get_object(BLUEZ, path), DEVICE).Disconnect(timeout=10)
+    except dbus.DBusException as e:
+        return e.get_dbus_message() or e.get_dbus_name()
+    return None
+
+
 def watchdog(interval=5.0, window=1.0, strikes_needed=3):
-    """Report Joy-Cons whose link is up but whose reports stopped; never disconnect them.
+    """Report Joy-Cons whose link is up but whose reports stopped, then drop their link.
 
     A Joy-Con streams ~60-130 reports/s even untouched, so three silent windows in a row is a
-    stall. The host disconnecting one used to leave it asleep until a button press (and dissolve
-    a dual pad), so the watchdog only logs and quacks; pressing a button or re-pairing is the
-    human's call.
+    stall. 2026-12-12 capture: the stalled Joy-Con's own firmware goes silent (no host traffic,
+    no sniff, no disconnect) while its baseband link stays up, so it never pages the robot
+    again and every button press is lost. Dropping the link lets one press reconnect it (a
+    firmware that stays wedged still needs its sync button pressed once).
     """
     strikes, alerted = {}, set()
     while True:
@@ -354,6 +368,8 @@ def watchdog(interval=5.0, window=1.0, strikes_needed=3):
             print(json.dumps({"watchdog": "stalled", "address": mac,
                               "silent_s": strikes[mac] * interval}), flush=True)
             _quack()
+            print(json.dumps({"watchdog": "disconnected", "address": mac,
+                              "error": disconnect(mac)}), flush=True)
             alerted.add(mac)
         for mac in recovered:
             print(json.dumps({"watchdog": "recovered", "address": mac}), flush=True)
