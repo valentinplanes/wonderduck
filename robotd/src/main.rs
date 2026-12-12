@@ -20,6 +20,7 @@
 mod camera_process;
 mod control;
 mod emergency_relax;
+mod emotion;
 mod coordinated_mouth;
 mod coordinated_tracking;
 #[cfg(target_os = "linux")]
@@ -1149,6 +1150,9 @@ struct RobotState {
     /// accepting it into silence. Read once at startup, like the policies: the postinstall
     /// renders the bank and restarts robotd, so a bank cannot appear under a running one.
     has_voice: bool,
+    /// What `robot.do` plays besides the policy skills, from [`emotion::EMOTIONS_DIR`]. Read
+    /// once at startup, like the voice bank.
+    emotions: emotion::Library,
     /// Clips require the audio output even when the generated voice bank is absent.
     audio_enabled: bool,
     /// Print one-second timing summaries for the complete servo/IMU read and control tick.
@@ -1276,6 +1280,7 @@ impl RobotState {
             policy_enabled: params.policy.enabled,
             config_path: config_path.to_owned(),
             has_voice: params.audio.enabled && has_any_wav(&params.audio.bank),
+            emotions: emotion::Library::load(Path::new(emotion::EMOTIONS_DIR)),
             audio_enabled: params.audio.enabled,
             measure_servo_read_time: AtomicBool::new(false),
             fallen: AtomicBool::new(false),
@@ -4718,6 +4723,9 @@ async fn control_loop<T: RobotIo>(
     let mut previous_gamepad_ready = false;
     let mut current_precision: Option<Arc<intents::PrecisionRequest>> = None;
     let mut head_ema = [0.0f64; 4];
+    // The emotion being played, if any, and whether the head could be commanded last tick.
+    let mut playing: Option<emotion::Playing> = None;
+    let mut head_was_available = false;
     let mut head_tracker = head_tracking::HeadTracker::default();
     let mut target_head_tracker = head_tracking::HeadTracker::default();
     let mut head_positioning: Option<(u16, head_tracking::HeadReturn)> = None;
@@ -6021,6 +6029,33 @@ async fn control_loop<T: RobotIo>(
         }
         let twist_age = if snapshot.motion_tracking.is_some() || snapshot.coordinated_tracking.is_some()
             || snapshot.maze.is_some() { Duration::ZERO } else { snapshot.twist_age };
+        // An emotion in progress has the head command and nothing else: the twist, the body and
+        // the mouth stay the clients'. It is over the moment the head stops being the policy's to
+        // command (a fall, a skill, a sit, a stop, a rest, tracking), its sound included.
+        let can_emote = head_was_available
+            && snapshot.stop_generation == previous_stop_generation
+            && snapshot.head_tracking.is_none() && snapshot.coordinated_tracking.is_none()
+            && snapshot.motion_tracking.is_none() && snapshot.maze.is_none()
+            && snapshot.head_position_handoff.is_none();
+        if let Some(p) = playing.as_ref() {
+            match p.frame(tick_start).filter(|_| can_emote) {
+                Some(head) => {
+                    requested.head = head;
+                    // Freshly steered, so the idle yawn keeps out of the way; and no raw servo
+                    // target from the last `robot.head`, which would bypass the command.
+                    snapshot.head_age = Duration::ZERO;
+                    snapshot.head_position_raw = None;
+                    snapshot.head_position_held = false;
+                }
+                None => {
+                    tracing::info!(emotion = %p.name, completed = can_emote, "emotion over");
+                    if !can_emote && let Some(voice) = voice.as_mut() {
+                        voice.stop();
+                    }
+                    playing = None;
+                }
+            }
+        }
         let (gated, deadman) = safety.gate(requested, twist_age);
         let mut limits: Vec<duck_control::safety::Limit> = deadman.into_iter().collect();
 
@@ -6216,6 +6251,24 @@ async fn control_loop<T: RobotIo>(
                     || limp_fall != LimpFall::Idle || powered_off
                 {
                     Err("the policy is not ready")
+                } else if let Some(wanted) = state.emotions.get(&request.name)
+                    .filter(|_| !has_do_name(&state.policies.load(), &request.name))
+                {
+                    if playing.is_some() {
+                        Err("an emotion is already playing")
+                    } else if !can_emote {
+                        Err("the head is not the policy's to move right now")
+                    } else {
+                        if let Some(voice) = voice.as_mut() {
+                            match wanted.sound() {
+                                Some(emotion::Sound::File(wav)) => voice.play_file(wav),
+                                Some(emotion::Sound::Tag(tag)) => voice.play(tag, false),
+                                None => {}
+                            }
+                        }
+                        playing = Some(emotion::Playing::start(&request.name, Arc::clone(wanted), tick_start));
+                        Ok(())
+                    }
                 } else if let Some(controller) = controller.as_mut() {
                     start_requested_skill(controller, &request.name)
                 } else {
@@ -7585,6 +7638,7 @@ async fn control_loop<T: RobotIo>(
             || controller.as_ref().is_none_or(|controller| controller.busy() || controller.is_sitting())
             || (driving && !matches!(policy_label.as_ref(), "stand" | "walk" | "velstand"));
         let head_available = !head_takeover && driving && !inference_failed && bringup == Bringup::Ready;
+        head_was_available = head_available;
         let measured_head = fresh.as_ref().map(|sensors| [sensors.positions[6], sensors.positions[7]])
             .filter(|positions| positions.iter().all(|position| position.is_finite()));
         if snapshot.abandon_generation != previous_abandon_generation {
@@ -7653,7 +7707,7 @@ async fn control_loop<T: RobotIo>(
         let mut head_override = head_handoff.update(
             snapshot.head_tracking.is_some() || snapshot.coordinated_tracking.is_some() || preview_position.is_some(),
             snapshot.motion_tracking.is_some(), tracked_head, measured_head, [home[6], home[7]],
-            snapshot.head_generation, head_takeover, snapshot.head_return_home, dt)
+            snapshot.head_generation, head_takeover || playing.is_some(), snapshot.head_return_home, dt)
             .filter(|_| head_available);
         if preview_position.is_some() {
             head_override = None;
@@ -10685,7 +10739,8 @@ fn queue_manual_skill(
     if state.active_skill.load().as_deref().map(String::as_str) == Some(skill) {
         return Err("the skill is already running".into());
     }
-    let known = do_names(&state.policies.load());
+    let mut known = do_names(&state.policies.load());
+    known.extend(state.emotions.names().map(str::to_owned));
     if !known.iter().any(|name| name == skill) {
         return Err(if known.is_empty() {
             "this robot has no skills configured".into()

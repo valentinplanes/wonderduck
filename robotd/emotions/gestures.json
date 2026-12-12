@@ -1,0 +1,625 @@
+{
+ "format": "microduck_emotions keyframes (deltas from home, rad; body_z m)",
+ "gestures": {
+  "yes": {
+   "sound": "chirp",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.18,
+     "head_pitch": 0.32
+    },
+    {
+     "t": 0.36,
+     "head_pitch": -0.1
+    },
+    {
+     "t": 0.54,
+     "head_pitch": 0.28
+    },
+    {
+     "t": 0.72,
+     "head_pitch": -0.06
+    },
+    {
+     "t": 0.95
+    }
+   ],
+   "duration_s": 0.95
+  },
+  "yes_eager": {
+   "sound": "greet",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.12,
+     "head_pitch": 0.36,
+     "body_z": -0.004
+    },
+    {
+     "t": 0.24,
+     "head_pitch": -0.12
+    },
+    {
+     "t": 0.36,
+     "head_pitch": 0.36,
+     "body_z": -0.004
+    },
+    {
+     "t": 0.48,
+     "head_pitch": -0.12
+    },
+    {
+     "t": 0.6,
+     "head_pitch": 0.3
+    },
+    {
+     "t": 0.8,
+     "mouth": 0.4
+    },
+    {
+     "t": 1.0
+    }
+   ],
+   "duration_s": 1.0
+  },
+  "no": {
+   "sound": "coo",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.2,
+     "head_yaw": 0.45
+    },
+    {
+     "t": 0.45,
+     "head_yaw": -0.45
+    },
+    {
+     "t": 0.7,
+     "head_yaw": 0.38
+    },
+    {
+     "t": 0.95,
+     "head_yaw": -0.3
+    },
+    {
+     "t": 1.2
+    }
+   ],
+   "duration_s": 1.2
+  },
+  "no_firm": {
+   "sound": "alarm",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.15,
+     "neck": 0.15,
+     "head_pitch": -0.1
+    },
+    {
+     "t": 0.3,
+     "head_yaw": 0.6,
+     "neck": 0.15
+    },
+    {
+     "t": 0.5,
+     "head_yaw": -0.6,
+     "neck": 0.15
+    },
+    {
+     "t": 0.7,
+     "head_yaw": 0.6,
+     "neck": 0.15
+    },
+    {
+     "t": 0.9,
+     "head_yaw": -0.5,
+     "neck": 0.15
+    },
+    {
+     "t": 1.2,
+     "head_pitch": 0.12
+    },
+    {
+     "t": 1.5
+    }
+   ],
+   "duration_s": 1.5
+  },
+  "maybe": {
+   "sound": "inquire",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.3,
+     "head_roll": 0.26,
+     "head_yaw": 0.12
+    },
+    {
+     "t": 0.7,
+     "head_roll": -0.26,
+     "head_yaw": -0.12
+    },
+    {
+     "t": 1.1,
+     "head_roll": 0.2
+    },
+    {
+     "t": 1.5,
+     "head_roll": -0.14
+    },
+    {
+     "t": 1.9
+    }
+   ],
+   "duration_s": 1.9
+  },
+  "dunno": {
+   "sound": "inquire",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.25,
+     "neck": 0.22,
+     "head_pitch": -0.18,
+     "body_z": 0.002
+    },
+    {
+     "t": 0.6,
+     "neck": 0.22,
+     "head_pitch": -0.18,
+     "head_roll": 0.24,
+     "mouth": 0.3
+    },
+    {
+     "t": 1.1,
+     "neck": 0.22,
+     "head_roll": 0.24
+    },
+    {
+     "t": 1.5
+    }
+   ],
+   "duration_s": 1.5
+  },
+  "disappointed": {
+   "sound": "coo",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.5,
+     "head_pitch": 0.55,
+     "neck": -0.35,
+     "body_pitch": 0.1,
+     "body_z": -0.008
+    },
+    {
+     "t": 1.0,
+     "head_pitch": 0.6,
+     "neck": -0.38,
+     "head_yaw": 0.18,
+     "body_pitch": 0.1,
+     "body_z": -0.008
+    },
+    {
+     "t": 1.6,
+     "head_pitch": 0.6,
+     "neck": -0.38,
+     "head_yaw": -0.18,
+     "body_pitch": 0.1,
+     "body_z": -0.008
+    },
+    {
+     "t": 2.3,
+     "head_pitch": 0.5,
+     "neck": -0.3,
+     "body_z": -0.006
+    },
+    {
+     "t": 3.0
+    }
+   ],
+   "duration_s": 3.0
+  },
+  "sigh": {
+   "sound": "coo",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.5,
+     "neck": 0.18,
+     "head_pitch": -0.15,
+     "body_z": 0.002
+    },
+    {
+     "t": 1.3,
+     "neck": -0.25,
+     "head_pitch": 0.4,
+     "body_z": -0.007,
+     "mouth": 0.35
+    },
+    {
+     "t": 2.0,
+     "neck": -0.2,
+     "head_pitch": 0.3,
+     "body_z": -0.005
+    },
+    {
+     "t": 2.6
+    }
+   ],
+   "duration_s": 2.6
+  },
+  "sly": {
+   "sound": "chirp",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.4,
+     "head_yaw": -0.5,
+     "head_pitch": 0.15,
+     "neck": -0.12
+    },
+    {
+     "t": 0.9,
+     "head_yaw": -0.5,
+     "head_pitch": 0.15,
+     "head_roll": 0.18,
+     "neck": -0.12
+    },
+    {
+     "t": 1.3,
+     "head_yaw": 0.9,
+     "head_pitch": 0.1,
+     "head_roll": 0.18
+    },
+    {
+     "t": 1.5,
+     "head_yaw": -0.5,
+     "head_roll": 0.18
+    },
+    {
+     "t": 2.2,
+     "head_yaw": -0.2,
+     "head_roll": 0.1,
+     "mouth": 0.2
+    },
+    {
+     "t": 2.8
+    }
+   ],
+   "duration_s": 2.8
+  },
+  "curious": {
+   "sound": "inquire",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.25,
+     "neck": 0.2,
+     "head_pitch": -0.12,
+     "head_roll": 0.28,
+     "body_pitch": 0.06
+    },
+    {
+     "t": 1.2,
+     "neck": 0.22,
+     "head_pitch": -0.1,
+     "head_roll": 0.28,
+     "body_pitch": 0.08
+    },
+    {
+     "t": 1.6
+    }
+   ],
+   "duration_s": 1.6
+  },
+  "surprised": {
+   "sound": "alarm",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.08,
+     "neck": 0.35,
+     "head_pitch": -0.3,
+     "body_z": 0.003,
+     "mouth": 0.9
+    },
+    {
+     "t": 0.5,
+     "neck": 0.35,
+     "head_pitch": -0.28,
+     "body_z": 0.003,
+     "mouth": 0.8
+    },
+    {
+     "t": 1.0,
+     "neck": 0.12,
+     "head_pitch": -0.08,
+     "mouth": 0.2
+    },
+    {
+     "t": 1.4
+    }
+   ],
+   "duration_s": 1.4
+  },
+  "thinking": {
+   "sound": null,
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.5,
+     "head_yaw": 0.55,
+     "head_pitch": -0.3,
+     "head_roll": 0.15,
+     "neck": 0.12
+    },
+    {
+     "t": 1.6,
+     "head_yaw": 0.65,
+     "head_pitch": -0.34,
+     "head_roll": 0.2,
+     "neck": 0.12
+    },
+    {
+     "t": 2.0,
+     "head_yaw": 0.55,
+     "head_pitch": -0.3,
+     "head_roll": 0.1,
+     "neck": 0.12
+    },
+    {
+     "t": 2.6
+    }
+   ],
+   "duration_s": 2.6
+  },
+  "listening": {
+   "sound": null,
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.3,
+     "head_yaw": 0.35,
+     "head_roll": -0.22,
+     "neck": 0.1
+    },
+    {
+     "t": 1.8,
+     "head_yaw": 0.38,
+     "head_roll": -0.24,
+     "neck": 0.1
+    },
+    {
+     "t": 2.2
+    }
+   ],
+   "duration_s": 2.2
+  },
+  "please": {
+   "sound": "coo",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.4,
+     "head_pitch": 0.2,
+     "neck": -0.15,
+     "head_roll": 0.22,
+     "body_z": -0.006
+    },
+    {
+     "t": 0.9,
+     "head_pitch": -0.25,
+     "neck": 0.1,
+     "head_roll": 0.22,
+     "body_z": -0.006
+    },
+    {
+     "t": 1.8,
+     "head_pitch": -0.25,
+     "neck": 0.1,
+     "head_roll": 0.26,
+     "body_z": -0.006,
+     "mouth": 0.15
+    },
+    {
+     "t": 2.3
+    }
+   ],
+   "duration_s": 2.3
+  },
+  "laugh": {
+   "sound": "wheee",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.15,
+     "head_pitch": -0.22,
+     "neck": 0.15,
+     "mouth": 0.8,
+     "body_z": 0.002
+    },
+    {
+     "t": 0.29000000000000004,
+     "head_pitch": 0.05,
+     "neck": 0.15,
+     "mouth": 0.3,
+     "body_z": -0.003
+    },
+    {
+     "t": 0.43000000000000005,
+     "head_pitch": -0.22,
+     "neck": 0.15,
+     "mouth": 0.8,
+     "body_z": 0.002
+    },
+    {
+     "t": 0.5700000000000001,
+     "head_pitch": 0.05,
+     "neck": 0.15,
+     "mouth": 0.3,
+     "body_z": -0.003
+    },
+    {
+     "t": 0.7100000000000001,
+     "head_pitch": -0.22,
+     "neck": 0.15,
+     "mouth": 0.8,
+     "body_z": 0.002
+    },
+    {
+     "t": 0.8500000000000001,
+     "head_pitch": 0.05,
+     "neck": 0.15,
+     "mouth": 0.3,
+     "body_z": -0.003
+    },
+    {
+     "t": 0.9900000000000001,
+     "head_pitch": -0.22,
+     "neck": 0.15,
+     "mouth": 0.8,
+     "body_z": 0.002
+    },
+    {
+     "t": 1.1300000000000001,
+     "head_pitch": 0.05,
+     "neck": 0.15,
+     "mouth": 0.3,
+     "body_z": -0.003
+    },
+    {
+     "t": 1.5
+    }
+   ],
+   "duration_s": 1.5
+  },
+  "greeting": {
+   "sound": "greet",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.25,
+     "neck": 0.25,
+     "head_pitch": -0.2,
+     "mouth": 0.6
+    },
+    {
+     "t": 0.5,
+     "head_pitch": 0.3,
+     "body_pitch": 0.1
+    },
+    {
+     "t": 0.8,
+     "neck": 0.15,
+     "head_pitch": -0.1,
+     "head_roll": 0.15
+    },
+    {
+     "t": 1.3
+    }
+   ],
+   "duration_s": 1.3
+  },
+  "proud": {
+   "sound": "chirp",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.4,
+     "neck": 0.3,
+     "head_pitch": -0.25,
+     "body_pitch": -0.08,
+     "body_z": 0.003
+    },
+    {
+     "t": 1.6,
+     "neck": 0.3,
+     "head_pitch": -0.25,
+     "head_yaw": 0.25,
+     "body_pitch": -0.08,
+     "body_z": 0.003
+    },
+    {
+     "t": 2.2
+    }
+   ],
+   "duration_s": 2.2
+  },
+  "shy": {
+   "sound": "coo",
+   "keys": [
+    {
+     "t": 0
+    },
+    {
+     "t": 0.5,
+     "head_yaw": -0.7,
+     "head_pitch": 0.4,
+     "neck": -0.25,
+     "body_z": -0.006
+    },
+    {
+     "t": 1.4,
+     "head_yaw": -0.7,
+     "head_pitch": 0.4,
+     "neck": -0.25,
+     "body_z": -0.006
+    },
+    {
+     "t": 1.8,
+     "head_yaw": -0.3,
+     "head_pitch": 0.25,
+     "neck": -0.15
+    },
+    {
+     "t": 2.1,
+     "head_yaw": -0.6,
+     "head_pitch": 0.35,
+     "neck": -0.2
+    },
+    {
+     "t": 2.8
+    }
+   ],
+   "duration_s": 2.8
+  }
+ }
+}
