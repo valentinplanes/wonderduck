@@ -142,6 +142,8 @@ pub struct Safety<T: RobotIo> {
     /// How long gravity has been past the threshold. Reset by any upright sample.
     falling_for: Duration,
     fallen: bool,
+    /// The controller is sitting on purpose (sit skill, rising from it): see [`Self::set_seated`].
+    seated: bool,
     /// Tracks the last gain written so an unchanged one is not rewritten every tick — that
     /// would be fifteen bus writes per tick for no reason.
     gain: Option<u16>,
@@ -155,13 +157,38 @@ pub struct Safety<T: RobotIo> {
     deadman_armed: bool,
 }
 
+/// Gravity past the fall threshold, except the seat: the sit skill leans the trunk back to
+/// about gravity (-0.95, 0, -0.3), past -0.5, and calling that a fall locked every button
+/// out with the duck sitting (2026-12-12). A seated robot still falls when it tips sideways.
+// ponytail: a seated duck that topples straight back reads like its seat; roll catches the rest.
+fn past_fall_threshold(gravity: [f64; 3], fall_gravity_z: f64, seated: bool) -> bool {
+    let leaning_back_in_seat = seated && gravity[0] < -0.7 && gravity[1].abs() < 0.5;
+    gravity[2] > fall_gravity_z && !leaning_back_in_seat
+}
+
+#[cfg(test)]
+#[test]
+fn the_seat_is_not_a_fall_but_tipping_over_in_it_is() {
+    let seat = [-0.95, 0.06, -0.30];
+    assert!(past_fall_threshold(seat, -0.5, false));
+    assert!(!past_fall_threshold(seat, -0.5, true));
+    assert!(past_fall_threshold([-0.3, 0.9, -0.2], -0.5, true), "toppled sideways");
+    assert!(!past_fall_threshold([0.0, 0.0, -1.0], -0.5, false), "upright");
+}
+
 impl<T: RobotIo> Safety<T> {
+    /// Tell the fall verdict the controller is sitting on purpose.
+    pub fn set_seated(&mut self, seated: bool) {
+        self.seated = seated;
+    }
+
     pub fn new(io: T, config: SafetyConfig) -> Self {
         Self {
             io,
             config,
             falling_for: Duration::ZERO,
             fallen: false,
+            seated: false,
             gain: None,
             position_p_gain: None,
             runs: LimitRuns::default(),
@@ -382,7 +409,7 @@ impl<T: RobotIo> Safety<T> {
         }
 
         let was_fallen = self.fallen;
-        let down = sensors.imu.gravity[2] > self.config.fall_gravity_z;
+        let down = past_fall_threshold(sensors.imu.gravity, self.config.fall_gravity_z, self.seated);
         if down {
             self.falling_for = self.falling_for.saturating_add(dt);
             if self.falling_for >= self.config.fall_debounce {
