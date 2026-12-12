@@ -120,11 +120,15 @@ const fn bound_rest_position(mut position: [f64; NUM_JOINTS]) -> [f64; NUM_JOINT
 pub const MOUTH_CLOSED: f64 = 0.022;
 pub const MOUTH_OPEN: f64 = 39.375 * std::f64::consts::PI / 180.0;
 
+/// How far past straight a knee may be commanded backward, in degrees (see `JOINT_LIMITS`).
+/// ponytail: one value for every duck; per-unit if another duck's stop sits elsewhere.
+pub const KNEE_BACKWARD_DEG: f64 = 4.0;
+
 /// Mechanical travel for every joint, indexed as [`JOINT_NAMES`].
 ///
 /// The policy joints use the shared training ranges except for robot-specific bounds on
-/// left hip yaw, head pitch, head yaw, and right hip yaw. Mouth travel remains independently
-/// measured because it is absent from the policy.
+/// left hip yaw, head pitch, head yaw, right hip yaw and the knees. Mouth travel remains
+/// independently measured because it is absent from the policy.
 /// All normal motor writes pass through [`crate::safety::Safety`] before the bus.
 pub const JOINT_LIMITS: [(f64, f64); NUM_JOINTS] = [
     ( // left_hip_yaw
@@ -140,7 +144,11 @@ pub const JOINT_LIMITS: [(f64, f64); NUM_JOINTS] = [
         43.0 * std::f64::consts::PI / 180.0,
     ),
     ( // left_knee
-        -70.0 * std::f64::consts::PI / 180.0,
+        // Bent backward, the real knee stops near straight (+0.8° measured standing), but
+        // the training model lets it go to -70°, and the walking policy asks for -17° when
+        // standing: the servo then pushed against the stop nonstop and reached 80 °C.
+        // 4° past the stop keeps the leg locked straight without that fight.
+        -KNEE_BACKWARD_DEG * std::f64::consts::PI / 180.0,
         74.0 * std::f64::consts::PI / 180.0,
     ),
     ( // left_ankle
@@ -178,7 +186,7 @@ pub const JOINT_LIMITS: [(f64, f64); NUM_JOINTS] = [
     ),
     ( // right_knee
         -74.0 * std::f64::consts::PI / 180.0,
-        70.0 * std::f64::consts::PI / 180.0,
+        KNEE_BACKWARD_DEG * std::f64::consts::PI / 180.0, // same as left_knee, mirrored
     ),
     ( // right_ankle
         -70.0 * std::f64::consts::PI / 180.0,
