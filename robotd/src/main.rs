@@ -6052,7 +6052,7 @@ async fn control_loop<T: RobotIo>(
         if let Some(p) = playing.as_ref() {
             match p.frame(tick_start).filter(|_| can_emote) {
                 Some(frame) => {
-                    requested.head = frame.head;
+                    requested.head = emotion::clamp_head(frame.head, &policy_home);
                     emotion_body = frame.body_under(&last_policy_label);
                     // Freshly steered, so the idle yawn keeps out of the way; and no raw servo
                     // target from the last `robot.head`, which would bypass the command.

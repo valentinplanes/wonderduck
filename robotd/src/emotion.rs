@@ -80,6 +80,16 @@ struct Key {
     body_pitch: f64,
 }
 
+/// A head command held to the head joints' travel around `home`, the pose the command is a
+/// delta from. At load that is the built-in standing pose; the loop applies it again with the
+/// home the loaded policies actually declare, which is the one the angles end up measured from.
+pub fn clamp_head(head: [f64; 4], home: &[f64; duck_control::NUM_JOINTS]) -> [f64; 4] {
+    std::array::from_fn(|j| {
+        let (lower, upper) = JOINT_LIMITS[NECK_INDEX + j];
+        head[j].clamp(lower - home[NECK_INDEX + j], upper - home[NECK_INDEX + j])
+    })
+}
+
 /// What an emotion asks for at one instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
@@ -138,7 +148,7 @@ impl Emotion {
         }
         let mut out = Vec::with_capacity(keys.len());
         for (i, k) in keys.iter().enumerate() {
-            let mut head = [k.neck, k.head_pitch, k.head_yaw, k.head_roll];
+            let head = [k.neck, k.head_pitch, k.head_yaw, k.head_roll];
             let body = [k.body_z, k.body_roll, k.body_pitch];
             if !k.t.is_finite() || head.iter().chain(&body).any(|v| !v.is_finite()) {
                 return Err(format!("keyframe {i} has a value that is not a number"));
@@ -146,11 +156,7 @@ impl Emotion {
             if i > 0 && k.t <= keys[i - 1].t {
                 return Err(format!("keyframe {i} is not after the one before it"));
             }
-            for (j, v) in head.iter_mut().enumerate() {
-                let (lower, upper) = JOINT_LIMITS[NECK_INDEX + j];
-                let home = DEFAULT_POSITION[NECK_INDEX + j];
-                *v = v.clamp(lower - home, upper - home);
-            }
+            let head = clamp_head(head, &DEFAULT_POSITION);
             let body = [
                 body[0].clamp(BODY_Z_RANGE_M.0, BODY_Z_RANGE_M.1),
                 body[1].clamp(-BODY_ROLL_MAX_RAD, BODY_ROLL_MAX_RAD),
@@ -352,6 +358,30 @@ mod tests {
         let head = e.frame_at(0.0).unwrap().head;
         assert_eq!(head[3], JOINT_LIMITS[8].1 - DEFAULT_POSITION[8]);
         assert_eq!(head[0], JOINT_LIMITS[5].1 - DEFAULT_POSITION[5]);
+    }
+
+    /// The policies on the robot declare their own standing pose, which is not the built-in
+    /// one: the clips' and the standing policy's neck rests 0.062 rad higher. Held to that
+    /// home, as the loop does, nothing shipped leaves the head's travel either.
+    #[test]
+    fn head_angles_stay_within_limits_around_the_policy_home_too() {
+        let mut home = DEFAULT_POSITION;
+        home[5] = 0.411106855;
+        home[6] = 0.349747628;
+        let at_limit = clamp_head([JOINT_LIMITS[5].1 - DEFAULT_POSITION[5], 0.0, 0.0, 0.0], &home);
+        assert!((home[5] + at_limit[0] - JOINT_LIMITS[5].1).abs() < 1e-12, "not held to the travel");
+        let library = Library::load(&shipped());
+        for (name, e) in &library.0 {
+            let mut t = 0.0;
+            while let Some(frame) = e.frame_at(t) {
+                for (j, delta) in clamp_head(frame.head, &home).iter().enumerate() {
+                    let (lower, upper) = JOINT_LIMITS[NECK_INDEX + j];
+                    let angle = home[NECK_INDEX + j] + delta;
+                    assert!((lower - 1e-9..=upper + 1e-9).contains(&angle), "{name} at {t:.3}s");
+                }
+                t += 0.005;
+            }
+        }
     }
 
     #[test]
