@@ -22,10 +22,34 @@ use std::path::Path;
 
 use kinematics::{Model, Pose, Quat};
 
+/// The identified robot model, not the walking policy's: its feet carry the plates' 4.84° mounting
+/// roll, which cancels the stand pose's hip roll, so the soles really are flat when standing.
+/// The walking model omits it and would put each sole 5° off flat.
+fn model() -> &'static Model {
+    static MODEL: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+    MODEL.get_or_init(|| Model::parse(include_str!("../../robotd/assets/identified-robot.xml"))
+        .expect("bundled identified model parses"))
+}
+
 const LEG_JOINTS: [&str; 10] = [
     "left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
     "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle",
 ];
+/// HX servo ID per `LEG_JOINTS` entry (duck-control `JOINT_IDS`).
+const LEG_SERVO_IDS: [u8; 10] = [20, 21, 22, 23, 24, 10, 11, 12, 13, 14];
+/// Register-31 counts per radian: 4096 counts a turn.
+const COUNTS_PER_RAD: f64 = 4096.0 / std::f64::consts::TAU;
+
+/// The change to a servo's position correction (register 31) that adds `offset` to its joint's
+/// measured angle. Every leg joint reads angle = π − 2π·present/4096 (direction −1), and the
+/// servo reports present = physical − correction, so raising the correction by Δ lowers
+/// `present` by Δ and raises the angle by Δ/COUNTS_PER_RAD.
+/// ponytail: that sign is this servo family's documented behaviour, not yet watched on this
+/// duck — check it on one servo (its raw should drop by Δ) before writing the rest.
+fn register_31_delta(offset: f64) -> i32 {
+    (offset * COUNTS_PER_RAD).round() as i32
+}
+
 /// Policies whose stance is still, both feet down.
 const STILL_POLICIES: [&str; 2] = ["stand", "velstand"];
 /// A posture is a run of frames whose leg joints stay within this of the run's first frame…
@@ -62,7 +86,7 @@ pub struct Posture {
 pub fn run(path: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let frames: Vec<Frame> = text.lines().filter_map(parse_frame).collect();
-    let model = Model::alpha();
+    let model = model();
     let postures = postures(model, &frames)?;
     let report = fit(model, &postures)?;
     print!("{}", report.render(&frames, &postures));
@@ -323,23 +347,27 @@ impl Report {
         let mut out = format!("{} frames, {} still standing postures ({} frames used)\n",
             frames.len(), postures.len(), postures.iter().map(|p| p.frames).sum::<usize>());
         out += &format!("fit cost {:.1} -> {:.1} (flat soles, equal height, fixed stance)\n\n", self.before, self.after);
-        out += "joint              offset    measured  proposal\n";
+        out += "joint            servo   offset  measured  proposal\n";
         for (i, name) in LEG_JOINTS.iter().enumerate() {
             let deg = self.offsets[i].to_degrees();
-            let verdict = if self.offsets[i].abs() > MAX_PROPOSAL_RAD { "refused: too large, check the recording" }
-                else if self.observed[i] < 0.5 { "not observed: keep" }
-                else if deg.abs() < 0.3 { "fine" } else { "adjust" };
-            out += &format!("{name:<17} {deg:+6.2}°   {:>5.0}%    {verdict}\n", self.observed[i] * 100.0);
+            let delta = register_31_delta(self.offsets[i]);
+            let verdict = if self.offsets[i].abs() > MAX_PROPOSAL_RAD { "refused: too large, check the recording".into() }
+                else if self.observed[i] < 0.5 { "not observed: keep".into() }
+                else if delta == 0 || deg.abs() < 0.3 { "fine".into() }
+                else { format!("add {delta:+} to register 31") };
+            out += &format!("{name:<17} {:>3}  {deg:+6.2}°   {:>5.0}%    {verdict}\n", LEG_SERVO_IDS[i], self.observed[i] * 100.0);
         }
         out += "\nweight on the left foot, per posture (50% is even):\n";
         for (k, split) in self.split.iter().enumerate() {
             out += &match split {
-                Some(f) => format!("  posture {}: {:.0}%\n", k + 1, f * 100.0),
+                Some(f) if (-0.1..=1.1).contains(f) => format!("  posture {}: {:.0}%\n", k + 1, f * 100.0),
+                Some(_) => format!("  posture {}: loads don't fit a standing robot (friction or a binding joint)\n", k + 1),
                 None => format!("  posture {}: no measurable load\n", k + 1),
             };
         }
-        out += "\nNothing was written. An offset is added to the joint's measured angle; apply it as the\n\
-                servo's position offset (register 31) only after review, keeping the old values.\n";
+        out += "\nNothing was written. To apply: in Studio's servo panel, note each servo's current position\n\
+                correction (register 31) first, then add the proposed change. Do one servo, check its raw\n\
+                position dropped by that many counts, then the rest. Record again to confirm.\n";
         out
     }
 }
@@ -359,7 +387,7 @@ mod tests {
     /// Synthetic standing data with a known zero error: the fit must find it back.
     #[test]
     fn recovers_a_planted_ankle_and_hip_roll_error() {
-        let model = Model::alpha();
+        let model = model();
         let (_, fk) = leg_indices(model).unwrap();
         let names: Vec<&str> = model.joint_names().collect();
         let stand = |name: &str| match name {
@@ -400,7 +428,7 @@ mod tests {
 
     #[test]
     fn weight_split_is_even_for_mirrored_torques() {
-        let model = Model::alpha();
+        let model = model();
         let (_, fk) = leg_indices(model).unwrap();
         let names: Vec<&str> = model.joint_names().collect();
         let angles = names.iter().map(|n| match *n {
@@ -418,5 +446,35 @@ mod tests {
         }
         let split = weight_split(model, &posture, &fk, &[0.0; 10]).unwrap();
         assert!((split - 0.5).abs() < 0.02, "split {split}");
+    }
+}
+
+#[cfg(test)]
+mod conventions {
+    use super::*;
+
+    #[test]
+    fn one_degree_is_eleven_counts() {
+        assert_eq!(register_31_delta(1f64.to_radians()), 11);
+        assert_eq!(register_31_delta(-0.5f64.to_radians()), -6);
+    }
+
+    /// The walking policy's default stand pose (duck-control DEFAULT_POSITION, wire order),
+    /// levelled: both soles must come out flat and at one height, or the model's angle
+    /// conventions differ from what robotd publishes.
+    #[test]
+    fn default_stand_pose_has_flat_level_feet() {
+        const DEFAULT: [f64; 15] = [0.0, -0.0873, -0.4579, -0.0049, 0.4530, 0.3491, 0.3491, 0.0, 0.0,
+            0.0, 0.0, 0.0873, 0.4579, 0.0049, -0.4530];
+        let model = model();
+        let (_, fk) = leg_indices(model).unwrap();
+        let angles: Vec<f64> = model.joint_names().map(|n| {
+            duck_ipc_proto::JOINT_NAMES.iter().position(|w| *w == n).map_or(0.0, |j| DEFAULT[j])
+        }).collect();
+        let posture = Posture { frames: 1, angles, gravity: [0.0, 0.0, -1.0], torque: [0.0; 10] };
+        let (l, r) = feet(model, &posture, &fk, &[0.0; 10]);
+        let (nl, nr) = (l.quat.rotate(sole_normal(l)), r.quat.rotate(sole_normal(r)));
+        assert!((l.pos[2] - r.pos[2]).abs() < 1e-3, "feet heights {} vs {}", l.pos[2], r.pos[2]);
+        for n in [nl, nr] { assert!(n[0].hypot(n[1]) < 0.01, "sole not flat: {n:?}"); }
     }
 }
