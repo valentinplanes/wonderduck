@@ -210,6 +210,27 @@ struct Args {
 /// again is a wakeup every 20 ms, forever, for nothing. Half a second is imperceptible when someone
 /// switches a pad on and is not a background load.
 const IDLE_POLL: Duration = Duration::from_millis(500);
+/// How often a pad list missing joycond's combined Joy-Con is rebuilt.
+const RESCAN_EVERY: Duration = Duration::from_secs(3);
+const COMBINED_JOYCON: &str = "Nintendo Switch Combined Joy-Cons";
+
+fn build_gilrs() -> Result<Gilrs, gilrs::Error> {
+    GilrsBuilder::new().with_force_feedback(false).build()
+}
+
+/// joycond's combined Joy-Con exists but gilrs's hotplug never reported it (2026-12-12: created
+/// 2 s after the two halves, never seen, so every press was lost until robotd restarted padd).
+#[cfg(target_os = "linux")]
+fn missed_combined_joycon(gilrs: &Gilrs) -> bool {
+    !gilrs.gamepads().any(|(_, pad)| pad.os_name() == COMBINED_JOYCON)
+        && std::fs::read_to_string("/proc/bus/input/devices")
+            .is_ok_and(|devices| devices.contains(COMBINED_JOYCON))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn missed_combined_joycon(_: &Gilrs) -> bool {
+    false
+}
 
 /// How often to look for a rewritten config. See the loop.
 const BINDINGS_POLL: Duration = Duration::from_secs(1);
@@ -534,7 +555,7 @@ fn main() -> std::process::ExitCode {
     // No rumble anywhere in padd, and gilrs's force-feedback thread otherwise re-uploads an
     // effect to every rumble-capable pad several times a second: joycond's combined Joy-Con
     // rejects each one and logs it, hundreds of lines a minute.
-    let mut gilrs = match GilrsBuilder::new().with_force_feedback(false).build() {
+    let mut gilrs = match build_gilrs() {
         Ok(gilrs) => gilrs,
         Err(e) => {
             tracing::error!(error = %e, "no gamepad subsystem");
@@ -643,6 +664,7 @@ fn run_session(
     let mut ps3_r2 = None;
     #[cfg(target_os = "linux")]
     let mut ps3_idle = ps3_idle::Ps3Idle::default();
+    let mut last_rescan = Instant::now();
     #[cfg(target_os = "linux")]
     let idle_settings_path = robotd_params::gamepad_idle::Settings::path(&args.config);
     #[cfg(target_os = "linux")]
@@ -795,6 +817,18 @@ fn run_session(
             idle_since = None;
             #[cfg(target_os = "linux")]
             ps3_idle.poll(gilrs, tick, args.deadzone, None, idle_timeout);
+            if last_rescan.elapsed() >= RESCAN_EVERY {
+                last_rescan = Instant::now();
+                if missed_combined_joycon(gilrs) {
+                    match build_gilrs() {
+                        Ok(fresh) => {
+                            *gilrs = fresh;
+                            tracing::warn!("combined Joy-Con missed by hotplug; pads rescanned");
+                        }
+                        Err(error) => tracing::warn!(%error, "pad rescan failed"),
+                    }
+                }
+            }
             std::thread::sleep(IDLE_POLL);
             continue;
         };

@@ -13,7 +13,6 @@ parsing helpers import anywhere (tests run on macOS).
 import argparse
 import glob
 import json
-import subprocess
 import os
 import re
 import sys
@@ -352,12 +351,13 @@ def disconnect(address):
     return None
 
 
-def watchdog(interval=5.0, window=1.0, strikes_needed=3):
+def watchdog(interval=1.0, window=1.0, strikes_needed=2):
     """Report Joy-Cons whose link is up but whose reports stopped, then drop their link.
 
-    A Joy-Con streams ~60-130 reports/s even untouched, so three silent windows in a row is a
-    stall. 2026-12-12 capture: the stalled Joy-Con's own firmware goes silent (no host traffic,
-    no sniff, no disconnect) while its baseband link stays up, so it never pages the robot
+    A Joy-Con streams ~60-130 reports/s even untouched, so two silent 1 s windows in a row is a
+    stall, caught in ~4 s (joycond's combined pad holds the stalled half's last stick meanwhile).
+    2026-12-12 capture: the stalled Joy-Con's own firmware goes silent (no host traffic, no
+    sniff, no disconnect) while its baseband link stays up, so it never pages the robot
     again and every button press is lost. Dropping the link lets one press reconnect it (a
     firmware that stays wedged still needs its sync button pressed once).
     """
@@ -371,9 +371,9 @@ def watchdog(interval=5.0, window=1.0, strikes_needed=3):
             _quack()
             print(json.dumps({"watchdog": "disconnected", "address": mac,
                               "error": disconnect(mac)}), flush=True)
-            # joycond's combined pad keeps the stalled half's last stick values (a +0.2 right
-            # stick drove the head up and blocked padd's post-rest re-arm); rebuild it.
-            subprocess.run(["systemctl", "restart", "joycond"], check=False)
+            # joycond is left running: it re-attaches the half that comes back to the same
+            # combined pad ("Detected reconnected joy-con"), so no L+R is needed. Restarting it
+            # threw the pairing away and forced the gesture after every stall.
             alerted.add(mac)
         for mac in recovered:
             print(json.dumps({"watchdog": "recovered", "address": mac}), flush=True)
