@@ -227,6 +227,7 @@ impl ManagedSwap {
         let load_config = config.clone();
         let worker_request = Arc::clone(&request);
         let params_path = params_path.to_owned();
+        let tick = Duration::from_micros(state.period_us);
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("model-prepare".into())
@@ -237,6 +238,7 @@ impl ManagedSwap {
                     &params_path,
                     limp_fall,
                     home,
+                    tick,
                 ));
             })
             .map_err(|error| error.to_string())?;
@@ -343,6 +345,7 @@ fn prepare(
     params_path: &Path,
     limp_fall: bool,
     home: [f64; NUM_JOINTS],
+    tick: Duration,
 ) -> Result<Option<Prepared<Box<Controller>>>, String> {
     let path = &request.path;
     let bytes = if params::is_none_sentinel(path) {
@@ -367,6 +370,7 @@ fn prepare(
         limp_fall,
         Some(home),
         bytes.as_deref().map(|bytes| (path.as_path(), bytes)),
+        tick,
     )
     .map_err(|error| error.to_string())?
     .ok_or("策略未启用")?;

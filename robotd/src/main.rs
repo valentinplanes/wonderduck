@@ -2153,7 +2153,7 @@ fn run_init(params: &Params, duration: Duration, imu_source: ImuSource, imu_last
     let home = if hold_current_pose {
         None
     } else {
-        Some(match try_controller(&params.policy.resolved(), false, None) {
+        Some(match try_controller(&params.policy.resolved(), false, None, params.period()) {
             Ok(Some(controller)) => controller.home_target(),
             Ok(None) => {
                 tracing::error!("cannot initialize custom joints without a policy HOME");
@@ -4342,8 +4342,9 @@ fn try_controller(
     policy_cfg: &params::ResolvedPolicy,
     limp_fall: bool,
     expected_home: Option<[f64; NUM_JOINTS]>,
+    tick: Duration,
 ) -> Result<Option<Controller>, PolicyError> {
-    try_controller_with_candidate(policy_cfg, limp_fall, expected_home, None)
+    try_controller_with_candidate(policy_cfg, limp_fall, expected_home, None, tick)
 }
 
 fn try_controller_with_candidate(
@@ -4351,6 +4352,8 @@ fn try_controller_with_candidate(
     limp_fall: bool,
     expected_home: Option<[f64; NUM_JOINTS]>,
     candidate: Option<(&Path, &[u8])>,
+    // The control period: how far a clip skill's `duration` may be from its policy's period.
+    tick: Duration,
 ) -> Result<Option<Controller>, PolicyError> {
     if !policy_cfg.enabled {
         tracing::warn!("policy disabled; holding the startup pose");
@@ -4399,6 +4402,12 @@ fn try_controller_with_candidate(
                         return Err(PolicyError::Inference(
                             "headstand requires command_encoding=headstand_phase".into(),
                         ));
+                    }
+                    if let Some(period) = policy.skill_time_phase(index)
+                        && let Some(reason) = duck_control::roll_phase::time_phase_mismatch(
+                            &skill.name, skill.duration, period, tick.as_secs_f64())
+                    {
+                        return Err(PolicyError::Inference(reason));
                     }
                 }
                 // By default every network must declare one reference. With `per_policy_home`
@@ -4509,7 +4518,7 @@ fn build_controller(
     state: &RobotState,
     expected_home: Option<[f64; NUM_JOINTS]>,
 ) -> Option<Controller> {
-    match try_controller(policy_cfg, limp_fall, expected_home) {
+    match try_controller(policy_cfg, limp_fall, expected_home, Duration::from_micros(state.period_us)) {
         Ok(controller) => controller,
         Err(e) => {
             tracing::error!(error = %e, "policy unavailable; holding the pose");
@@ -6409,7 +6418,7 @@ async fn control_loop<T: RobotIo>(
                         // A receiver that has gone away is a loop that has stopped; nothing
                         // to do with the result then.
                         let _ = tx.send(
-                            try_controller(&load_cfg, limp_fall, Some(policy_home))
+                            try_controller(&load_cfg, limp_fall, Some(policy_home), period)
                                 .map_err(|e| e.to_string()),
                         );
                     });

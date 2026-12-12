@@ -482,7 +482,8 @@ impl Policy {
                     .transpose()?;
                 if network
                     .as_ref()
-                    .is_some_and(|network| network.roll_phase.is_some() || network.zero_command)
+                    .is_some_and(|network| network.roll_phase.is_some() || network.zero_command
+                        || network.time_phase.is_some())
                 {
                     return Err(PolicyError::Inference(
                         "phase and zero-padding policies must be loaded as skills".into(),
@@ -546,6 +547,11 @@ impl Policy {
         self.skills
             .get(index)
             .and_then(|network| network.roll_phase)
+    }
+
+    /// The clip period of a `time_phase` skill, seconds; `None` for every other encoding.
+    pub fn skill_time_phase(&self, index: usize) -> Option<f64> {
+        self.skills.get(index).and_then(|network| network.time_phase)
     }
 
     pub fn skill_relative_heading(&self, index: usize) -> bool {
@@ -710,6 +716,8 @@ struct Network {
     path: PathBuf,
     digest: [u8; 32],
     roll_phase: Option<crate::roll_phase::RollPhase>,
+    /// Clip period, seconds, when the twist slots carry a clock (`time_phase`).
+    time_phase: Option<f64>,
     relative_heading: bool,
     zero_command: bool,
     completion_controlled: bool,
@@ -964,16 +972,28 @@ fn open_bytes(path: &Path, precision: bool, bytes: &[u8]) -> Result<Network, Pol
     let roll_phase = match encoding.as_deref() {
         None | Some("") | Some("constant") | Some("zero_padding") => None,
         Some("precision_displacement" | "null") if precision => None,
+        Some(crate::roll_phase::TIME_PHASE) if !precision => None,
         Some("roll_phase") => Some(crate::roll_phase::RollPhase::default()),
         Some("headstand_phase") => Some(crate::roll_phase::RollPhase::headstand()),
         Some(encoding) => {
             return Err(shape_error(
                 path,
                 "command encoding",
-                "constant, zero_padding, roll_phase or headstand_phase",
+                "constant, zero_padding, roll_phase, headstand_phase or time_phase",
                 encoding.to_owned(),
             ));
         }
+    };
+    let time_phase = if !precision && encoding.as_deref() == Some(crate::roll_phase::TIME_PHASE) {
+        let period = session.metadata()
+            .map(|metadata| metadata.custom(crate::roll_phase::TIME_PHASE_PERIOD_KEY))
+            .map_err(|source| PolicyError::Load { path: path.to_owned(), source })?;
+        Some(crate::roll_phase::time_phase_period(period.as_deref()).map_err(|got| {
+            shape_error(path, "time_phase period (metadata phase_period_s)",
+                        "a positive finite number of seconds", got)
+        })?)
+    } else {
+        None
     };
     let heading = session.metadata()
         .map(|metadata| metadata.custom("roulade_heading_observation"))
@@ -1006,6 +1026,7 @@ fn open_bytes(path: &Path, precision: bool, bytes: &[u8]) -> Result<Network, Pol
         path: path.to_owned(),
         digest,
         roll_phase,
+        time_phase,
         relative_heading,
         zero_command: encoding.as_deref() == Some("zero_padding"),
         completion_controlled,
