@@ -13,6 +13,12 @@ with `robot.rest`; a lying one, or one a rest did not fix, gets the cut):
   with |load| >= `stall_load_pct`, tracking error >= `stall_error_rad` and not
   moving, for `stall_s` seconds.
 
+It also rests an undriven robot: a policy holding it up (standing or sitting)
+with no twist asked and no change of policy for `idle_rest_s` seconds gets a
+quack `idle_warn_s` before, then `robot.rest`. Standing or sitting still heats
+the legs and neck to 70 °C within minutes; only torque off cools them.
+`idle_rest_s` = 0 turns this off.
+
 Optional overrides live in /etc/robot/servo-guard.json, e.g.
 {"trip_c": 80, "stall_s": 20}. Python 3.8 compatible (the robot's interpreter).
 """
@@ -43,7 +49,11 @@ DEFAULTS = {
     'stall_s': 20.0,
     'rearm_s': 30.0,
     'hz': 5,
+    'idle_rest_s': 180.0,
+    'idle_warn_s': 10.0,
 }
+# Keys that may be 0 to switch their feature off.
+MAY_BE_ZERO = {'idle_rest_s'}
 
 JOINT_NAMES = (
     'left_hip_yaw', 'left_hip_roll', 'left_hip_pitch', 'left_knee', 'left_ankle',
@@ -61,7 +71,7 @@ def load_settings(path=CONFIG_PATH):
     if not isinstance(overrides, dict) or set(overrides) - set(DEFAULTS):
         raise ValueError('unknown or malformed keys in %s' % path)
     for key, value in overrides.items():
-        if type(value) not in (int, float) or value <= 0:
+        if type(value) not in (int, float) or value < 0 or (value == 0 and key not in MAY_BE_ZERO):
             raise ValueError('%s must be a positive number' % key)
         settings[key] = float(value)
     if not settings['warn_c'] < settings['trip_c'] <= 110:
@@ -138,6 +148,37 @@ class Guard:
         self.last_trip = now
         self.hot_since.clear()
         self.stall_since.clear()
+
+
+class IdleRest:
+    """Says 'warn', then 'rest', once a policy has held the robot up undriven long enough."""
+
+    def __init__(self, settings):
+        self.s = settings
+        self.since = None
+        self.warned = False
+        self.policy = None
+
+    def update(self, state, now):
+        policy = state.get('policy')
+        requested = (state.get('move') or {}).get('requested') or []
+        # ponytail: the twist and the policy name are the only driving signals read;
+        # head-only or button input that changes neither does not count as driving.
+        driving = policy != self.policy or any(abs(v) > 1e-3 for v in requested)
+        self.policy = policy
+        if not self.s['idle_rest_s'] or policy in (None, 'held') or driving:
+            self.since, self.warned = None, False
+            return None
+        if self.since is None:
+            self.since = now
+        idle = now - self.since
+        if idle >= self.s['idle_rest_s']:
+            self.since, self.warned = None, False
+            return 'rest'
+        if not self.warned and idle >= self.s['idle_rest_s'] - self.s['idle_warn_s']:
+            self.warned = True
+            return 'warn'
+        return None
 
 
 def upright(state):
@@ -235,11 +276,28 @@ def main(argv=None):
     logging.info('servo guard %s: %s', 'dry run' if args.dry_run else 'armed',
                  json.dumps(settings, sort_keys=True))
     guard = Guard(settings)
+    idler = IdleRest(settings)
     rested_at = None
     while True:
         try:
             for state in frames(settings['hz'], args.socket):
                 now = time.monotonic()
+                idle = idler.update(state, now)
+                if idle and args.dry_run:
+                    logging.warning('DRY RUN, idle: would %s', idle)
+                elif idle == 'warn':
+                    try:
+                        rpc('robot.sound', {'tag': 'inquire'}, timeout=2, path=args.socket)
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                elif idle == 'rest':
+                    try:
+                        result = rpc('robot.rest', timeout=5, path=args.socket)
+                    except (OSError, RuntimeError, ValueError) as error:
+                        result = {'error': str(error)}
+                    logging.warning('idle %.0f s: robot.rest %s', settings['idle_rest_s'],
+                                    'accepted' if accepted(result) else json.dumps(result, ensure_ascii=False))
+                    break  # resubscribe: frames queued during the call are stale
                 reason = guard.update(state, now)
                 if not reason:
                     continue
