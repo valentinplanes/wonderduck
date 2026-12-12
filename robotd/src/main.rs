@@ -625,7 +625,10 @@ impl PolicyOverrides {
                 .skills
                 .retain(|skill| match Slot::parse(&skill.name) {
                     Some(slot) => slots.contains(&slot),
-                    None => skill.name == "headstand" && selection.contains(&EnableSlot::Headstand),
+                    // A skill the config file declares under a name of its own (a clip) is not
+                    // a slot this option can name, so the option does not remove it.
+                    None if skill.name != "headstand" => true,
+                    None => selection.contains(&EnableSlot::Headstand),
                 });
             apply_policy_selection(policy, &slots)?;
         }
