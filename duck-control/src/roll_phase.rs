@@ -133,3 +133,82 @@ impl RollHeadingReference {
         Ok(delta.sin().atan2(delta.cos()))
     }
 }
+
+/// `command_encoding` value for a one-shot clip whose twist slots carry a clock:
+/// `[cos, sin, 0]` of `2*pi*t/T`, `t` seconds since the skill started.
+pub const TIME_PHASE: &str = "time_phase";
+/// Metadata key holding `T`, the clip period in seconds, for a [`TIME_PHASE`] network.
+pub const TIME_PHASE_PERIOD_KEY: &str = "phase_period_s";
+
+/// The clip period a `time_phase` network declares. `Err` carries what was found instead, for
+/// the load error: such a network has no meaning without its period, so it is refused.
+pub fn time_phase_period(value: Option<&str>) -> Result<f64, String> {
+    let text = value.map(str::trim).filter(|text| !text.is_empty()).ok_or("missing")?;
+    text.parse::<f64>()
+        .ok()
+        .filter(|period| period.is_finite() && *period > 0.0)
+        .ok_or_else(|| text.to_owned())
+}
+
+/// The twist slots `elapsed` seconds into a clip of `period` seconds. Phase 0 is `[1, 0, 0]`.
+pub fn time_phase_command(elapsed: f64, period: f64) -> [f64; 3] {
+    let angle = std::f64::consts::TAU * elapsed / period;
+    [angle.cos(), angle.sin(), 0.0]
+}
+
+/// Why a `time_phase` skill may not run for `duration` seconds, if it may not: the window is
+/// what ends the skill, so one that is not the clip's period (to within a control tick) would
+/// cut the clip short or run it into a second lap.
+pub fn time_phase_mismatch(name: &str, duration: f64, period: f64, tick: f64) -> Option<String> {
+    ((duration - period).abs() > tick + 1e-9).then(|| {
+        format!(
+            "skill {name:?}: duration {duration} s does not match its time_phase policy's \
+             {TIME_PHASE_PERIOD_KEY} {period} s; set duration = {period}"
+        )
+    })
+}
+
+#[cfg(test)]
+mod time_phase_tests {
+    use super::*;
+
+    #[test]
+    fn the_period_is_a_positive_finite_number_of_seconds() {
+        assert_eq!(time_phase_period(Some("3.0")), Ok(3.0));
+        assert_eq!(time_phase_period(Some(" 2.5 ")), Ok(2.5));
+        assert_eq!(time_phase_period(None), Err("missing".to_owned()));
+        assert_eq!(time_phase_period(Some("")), Err("missing".to_owned()));
+        for bad in ["0", "-3", "nan", "inf", "three", "3s"] {
+            assert_eq!(time_phase_period(Some(bad)), Err(bad.to_owned()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_phase_is_a_clock_that_starts_at_one_zero_zero() {
+        let period = 3.0;
+        let near = |got: [f64; 3], want: [f64; 3]| {
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12)
+        };
+        assert_eq!(time_phase_command(0.0, period), [1.0, 0.0, 0.0]);
+        assert!(near(time_phase_command(period / 4.0, period), [0.0, 1.0, 0.0]));
+        assert!(near(time_phase_command(period / 2.0, period), [-1.0, 0.0, 0.0]));
+        // The last tick of a 50 Hz loop: one tick short of a full turn, sine still negative.
+        let last = time_phase_command(period - 0.02, period);
+        let angle = std::f64::consts::TAU * 0.02 / period;
+        assert!(near(last, [angle.cos(), -angle.sin(), 0.0]));
+        assert!(last[0] < 1.0 && last[1] < 0.0 && last[2] == 0.0);
+    }
+
+    #[test]
+    fn a_duration_that_is_not_the_period_is_refused_naming_both() {
+        let tick = 0.02;
+        assert_eq!(time_phase_mismatch("excited", 3.0, 3.0, tick), None);
+        assert_eq!(time_phase_mismatch("excited", 3.02, 3.0, tick), None);
+        assert_eq!(time_phase_mismatch("excited", 2.98, 3.0, tick), None);
+        for duration in [2.9, 3.1, 6.0, 0.5] {
+            let reason = time_phase_mismatch("excited", duration, 3.0, tick).expect("refused");
+            assert!(reason.contains("excited") && reason.contains(&format!("duration {duration} s"))
+                && reason.contains("phase_period_s 3 s"), "{reason}");
+        }
+    }
+}

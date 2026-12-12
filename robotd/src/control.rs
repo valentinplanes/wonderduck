@@ -206,6 +206,16 @@ struct ActiveSkill {
 }
 
 impl ActiveSkill {
+    /// The clock a `time_phase` clip reads, from how much of its window has been spent.
+    ///
+    /// `remaining` is counted down by the control period once per step, so this is control
+    /// time: a loop that stalls resumes the clip where it was instead of skipping ahead. And it
+    /// starts at `duration` on every activation and chained replay, so each run starts at
+    /// phase 0 with no state of its own to reset.
+    fn time_phase(self, duration: f64, period: f64) -> [f64; 3] {
+        duck_control::roll_phase::time_phase_command(duration - self.remaining, period)
+    }
+
     fn timed_out(self, now: Instant, completed: bool) -> bool {
         self.completion_deadline.is_some_and(|deadline| now >= deadline) && !completed
     }
@@ -1059,6 +1069,10 @@ impl Controller {
             } else if let Some(phase) = self.roll_phase.as_mut() {
                 phase.update(sensors.imu.gravity, sensors.imu.quat)
                     .map_err(|error| PolicyError::Inference(error.into()))?
+            } else if let (Some(period), Some(definition), SkillPhase::Holding) =
+                (self.policy.skill_time_phase(active.index), def, active.phase)
+            {
+                active.time_phase(definition.duration, period)
             } else {
                 def.map_or([0.0; 3], |definition| match active.phase {
                     SkillPhase::Holding => definition.command,
@@ -1419,6 +1433,46 @@ fn idle_net(
             .or(has_walking.then_some(Net::Walk))
     } else {
         has_walking.then_some(Net::Walk)
+    }
+}
+
+#[cfg(test)]
+mod time_phase_tests {
+    use super::*;
+
+    fn started(duration: f64) -> ActiveSkill {
+        ActiveSkill { index: 0, phase: SkillPhase::Holding, remaining: duration, completion_deadline: None, chain: 0.0 }
+    }
+
+    /// The window as `step` runs it: infer while time remains, then count one period down.
+    fn run(duration: f64, period: f64, dt: f64) -> Vec<[f64; 3]> {
+        let mut active = started(duration);
+        let mut seen = Vec::new();
+        while active.remaining > 0.0 {
+            seen.push(active.time_phase(duration, period));
+            active.remaining -= dt;
+        }
+        seen
+    }
+
+    #[test]
+    fn a_clip_plays_one_period_in_control_ticks_and_ends() {
+        let seen = run(3.0, 3.0, 0.02);
+        assert!((150..=151).contains(&seen.len()), "{} ticks", seen.len());
+        assert_eq!(seen[0], [1.0, 0.0, 0.0]);
+        assert!((seen[75][0] + 1.0).abs() < 1e-9 && seen[75][1].abs() < 1e-9, "half way");
+        let last = seen[149];
+        assert!(last[0] > 0.99 && last[0] < 1.0 && last[1] < 0.0, "just before the period: {last:?}");
+    }
+
+    #[test]
+    fn every_activation_starts_at_phase_zero() {
+        let mut first = started(3.0);
+        for _ in 0..40 {
+            first.remaining -= 0.02;
+        }
+        assert_ne!(first.time_phase(3.0, 3.0), [1.0, 0.0, 0.0]);
+        assert_eq!(started(3.0).time_phase(3.0, 3.0), [1.0, 0.0, 0.0]);
     }
 }
 
