@@ -94,6 +94,10 @@ class SoftwareUpdateTests(unittest.TestCase):
                 self.assertIn(Path('/etc/systemd/system/robotd.service.wants/tofd.service'), paths)
                 self.assertIn(UPDATE.FAN_UNIT, paths)
                 self.assertIn(UPDATE.FAN_ENABLE_LINK, paths)
+                for name in ('wonderduck-servo-guard.service', 'wonderduck-joycon-setup.service',
+                             'wonderduck-joycon-watchdog.service'):
+                    self.assertIn(Path('/etc/systemd/system') / name, paths)
+                    self.assertIn(Path('/etc/systemd/system/multi-user.target.wants') / name, paths)
 
     def test_tofd_health_requires_the_new_daemon_socket_and_revision(self):
         unit = self.root / 'tofd.service'

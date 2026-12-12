@@ -1,0 +1,27 @@
+[Unit]
+Description=WonderDuck servo over-temperature and stall guard
+After=robotd.service
+ConditionPathExists=/home/wonderduck/wonderduck/scripts/servo_guard.py
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -B /home/wonderduck/wonderduck/scripts/servo_guard.py
+User=wonderduck
+Group=robot
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
