@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use duck_ipc_proto as proto;
@@ -16,6 +16,8 @@ use tokio::task::JoinHandle;
 const MIN_DISTANCE_MM: u32 = 20;
 const MAX_DISTANCE_MM: u32 = 2500;
 const MAX_OFFSET_MM: i32 = (MAX_DISTANCE_MM - MIN_DISTANCE_MM) as i32;
+/// Keep ranging this long after the last walking step, so short stops don't toggle it.
+const RANGING_TAIL_NS: u64 = 5_000_000_000;
 const READING_MAX_AGE_NS: u64 = 800_000_000;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -48,6 +50,8 @@ pub struct Shared {
     active: AtomicBool,
     offset_mm: AtomicI32,
     calibration_path: Mutex<Option<PathBuf>>,
+    /// Last time something needed ranging (walking with assistance, calibration).
+    range_wanted_ns: AtomicU64,
 }
 
 impl Default for Shared {
@@ -59,6 +63,7 @@ impl Default for Shared {
             active: AtomicBool::new(false),
             offset_mm: AtomicI32::new(0),
             calibration_path: Mutex::new(None),
+            range_wanted_ns: AtomicU64::new(0),
         }
     }
 }
@@ -85,6 +90,15 @@ impl Shared {
             calibration_path: Mutex::new(Some(path)),
             ..Self::default()
         }
+    }
+
+    /// Ranging buzzes audibly, so the sensor runs only while walking needs it, plus a tail.
+    pub fn ranging_wanted(&self, now_ns: u64) -> bool {
+        now_ns.saturating_sub(self.range_wanted_ns.load(Ordering::Relaxed)) < RANGING_TAIL_NS
+    }
+
+    pub fn want_ranging(&self, now_ns: u64) {
+        self.range_wanted_ns.store(now_ns, Ordering::Relaxed);
     }
 
     pub fn sensor_enabled(&self) -> bool {
@@ -131,6 +145,8 @@ impl Shared {
         if !(MIN_DISTANCE_MM..=MAX_DISTANCE_MM).contains(&reference_mm) {
             return Err("实际距离须在 2 至 250 cm 之间");
         }
+        // A paused sensor has no fresh reading: wake it, so a retry a second later succeeds.
+        self.want_ranging(proto::clock::monotonic_ns());
         let reading = self.reading.load();
         let distance = reading.as_deref().filter(|_| self.sensor_enabled)
             .and_then(|reading| Self::reading_frame(reading, proto::clock::monotonic_ns()))
@@ -249,6 +265,9 @@ impl Assistance {
         max_angular: Option<f64>,
     ) -> [f64; 3] {
         let params = shared.params();
+        if params.enabled && eligible && requested.iter().any(|value| *value != 0.0) {
+            shared.want_ranging(now_ns);
+        }
         if !params.enabled || !eligible || requested.iter().all(|value| *value == 0.0) {
             self.active = false;
             self.clear_since_ns = None;
@@ -280,7 +299,7 @@ impl Assistance {
 
 /// The optional adjacent launcher exists only where this sensor is installed.
 /// `wanted` gates ranging: the VL53L0X laser ranging is audible in the head (a buzz at
-/// the polling rate), so the sensor is paused while nothing can walk into an obstacle.
+/// the polling rate), so the sensor is paused unless walking with assistance needs it.
 pub fn start_sensor(
     real_hardware: bool, shared: Arc<Shared>, config: SensorConfig,
     wanted: impl Fn() -> bool + Send + 'static,
@@ -363,7 +382,7 @@ async fn run_sensor_at(
     let mut lines = BufReader::new(stdout).lines();
     let pid = child.id();
     let mut paused = false;
-    let mut check = tokio::time::interval(std::time::Duration::from_millis(500));
+    let mut check = tokio::time::interval(std::time::Duration::from_millis(100));
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -379,10 +398,10 @@ async fn run_sensor_at(
             }
             _ = check.tick() => {
                 let pause = !wanted();
-                if pause != paused && let Some(pid) = pid {
+                if pause != paused && let Some(_pid) = pid {
                     // SIGSTOP between single-shot ranges stops the laser; SIGCONT resumes.
                     #[cfg(target_os = "linux")]
-                    unsafe { libc::kill(pid as i32, if pause { libc::SIGSTOP } else { libc::SIGCONT }); }
+                    unsafe { libc::kill(_pid as i32, if pause { libc::SIGSTOP } else { libc::SIGCONT }); }
                     if pause { shared.reading.store(None); }
                     tracing::info!(paused = pause, "single-zone distance sensor");
                     paused = pause;
@@ -434,5 +453,26 @@ mod tests {
         assert!(restarted.set_offset(MAX_OFFSET_MM + 1).is_err());
         assert_eq!(Shared::new(true, &config).offset(), -42);
         fs::remove_file(config.with_extension("tof-offset-mm")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ranging_tests {
+    use super::*;
+
+    #[test]
+    fn ranging_runs_only_while_walking_and_for_a_tail() {
+        let shared = Shared::default();
+        shared.set(proto::ObstacleParams { enabled: true, ..Default::default() }, 0).unwrap();
+        let now = 10 * RANGING_TAIL_NS;
+        assert!(!shared.ranging_wanted(now));
+        let mut assistance = Assistance::default();
+        assistance.apply(&shared, now, true, [0.0; 3], [0.0; 3], None);
+        assert!(!shared.ranging_wanted(now), "standing still keeps it paused");
+        assistance.apply(&shared, now, false, [0.2, 0.0, 0.0], [0.0; 3], None);
+        assert!(!shared.ranging_wanted(now), "ineligible walking keeps it paused");
+        assistance.apply(&shared, now, true, [0.2, 0.0, 0.0], [0.0; 3], None);
+        assert!(shared.ranging_wanted(now + RANGING_TAIL_NS - 1));
+        assert!(!shared.ranging_wanted(now + RANGING_TAIL_NS));
     }
 }
