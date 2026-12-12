@@ -1883,6 +1883,9 @@ async fn run_robotd() -> ExitCode {
     let sensor = obstacle::start_sensor(sensor_enabled && tof_enabled, Arc::clone(&state.obstacle), obstacle::SensorConfig {
         hz: args.tof_hz, timing_budget_ms: args.tof_timing_budget_ms,
         signal_rate_limit: args.tof_signal_rate_limit,
+    }, {
+        let intents = Arc::clone(&intents);
+        move || intents.enabled()
     });
     let start_web = || {
         match web_process::WebProcess::start(&args.socket, &params_path, args.record.as_deref(),

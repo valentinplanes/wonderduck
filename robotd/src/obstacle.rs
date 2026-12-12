@@ -279,28 +279,35 @@ impl Assistance {
 }
 
 /// The optional adjacent launcher exists only where this sensor is installed.
-pub fn start_sensor(real_hardware: bool, shared: Arc<Shared>, config: SensorConfig) -> Option<JoinHandle<()>> {
+/// `wanted` gates ranging: the VL53L0X laser ranging is audible in the head (a buzz at
+/// the polling rate), so the sensor is paused while nothing can walk into an obstacle.
+pub fn start_sensor(
+    real_hardware: bool, shared: Arc<Shared>, config: SensorConfig,
+    wanted: impl Fn() -> bool + Send + 'static,
+) -> Option<JoinHandle<()>> {
     if !real_hardware {
         return None;
     }
     Some(tokio::spawn(async move {
-        if let Err(error) = run_sensor(Arc::clone(&shared), config).await {
+        if let Err(error) = run_sensor(Arc::clone(&shared), config, wanted).await {
             tracing::warn!(%error, "single-zone distance sensor unavailable");
         }
         shared.reading.store(None);
     }))
 }
 
-async fn run_sensor(shared: Arc<Shared>, config: SensorConfig) -> io::Result<()> {
+async fn run_sensor(shared: Arc<Shared>, config: SensorConfig, wanted: impl Fn() -> bool) -> io::Result<()> {
     let executable = std::env::current_exe()?;
     let launcher = executable
         .parent()
         .ok_or_else(|| io::Error::other("no executable directory"))?
         .join("tof-distance-service");
-    run_sensor_at(shared, &launcher, config).await
+    run_sensor_at(shared, &launcher, config, wanted).await
 }
 
-async fn run_sensor_at(shared: Arc<Shared>, launcher: &Path, config: SensorConfig) -> io::Result<()> {
+async fn run_sensor_at(
+    shared: Arc<Shared>, launcher: &Path, config: SensorConfig, wanted: impl Fn() -> bool,
+) -> io::Result<()> {
     if !launcher.exists() {
         tracing::info!(path = %launcher.display(), "single-zone sensor launcher not installed");
         return Ok(());
@@ -354,12 +361,32 @@ async fn run_sensor_at(shared: Arc<Shared>, launcher: &Path, config: SensorConfi
         }
     });
     let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines.next_line().await? {
-        match serde_json::from_str::<Reading>(&line) {
-            Ok(reading) => shared.reading.store(Some(Arc::new(reading))),
-            Err(error) => {
-                shared.reading.store(None);
-                return Err(io::Error::other(format!("invalid sensor frame: {error}")));
+    let pid = child.id();
+    let mut paused = false;
+    let mut check = tokio::time::interval(std::time::Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                if paused { continue; }
+                match serde_json::from_str::<Reading>(&line) {
+                    Ok(reading) => shared.reading.store(Some(Arc::new(reading))),
+                    Err(error) => {
+                        shared.reading.store(None);
+                        return Err(io::Error::other(format!("invalid sensor frame: {error}")));
+                    }
+                }
+            }
+            _ = check.tick() => {
+                let pause = !wanted();
+                if pause != paused && let Some(pid) = pid {
+                    // SIGSTOP between single-shot ranges stops the laser; SIGCONT resumes.
+                    #[cfg(target_os = "linux")]
+                    unsafe { libc::kill(pid as i32, if pause { libc::SIGSTOP } else { libc::SIGCONT }); }
+                    if pause { shared.reading.store(None); }
+                    tracing::info!(paused = pause, "single-zone distance sensor");
+                    paused = pause;
+                }
             }
         }
     }
