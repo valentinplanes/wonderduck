@@ -13,6 +13,7 @@ parsing helpers import anywhere (tests run on macOS).
 import argparse
 import glob
 import json
+import subprocess
 import os
 import re
 import sys
@@ -370,6 +371,9 @@ def watchdog(interval=5.0, window=1.0, strikes_needed=3):
             _quack()
             print(json.dumps({"watchdog": "disconnected", "address": mac,
                               "error": disconnect(mac)}), flush=True)
+            # joycond's combined pad keeps the stalled half's last stick values (a +0.2 right
+            # stick drove the head up and blocked padd's post-rest re-arm); rebuild it.
+            subprocess.run(["systemctl", "restart", "joycond"], check=False)
             alerted.add(mac)
         for mac in recovered:
             print(json.dumps({"watchdog": "recovered", "address": mac}), flush=True)
