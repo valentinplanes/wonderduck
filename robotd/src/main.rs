@@ -601,6 +601,12 @@ struct PolicyOverrides {
     /// False keeps mounting and bias correction; gravity and safety keep their filters.
     #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
     imu_gyro_filter: Option<bool>,
+
+    /// Let each policy use the standing pose its own file declares, for trying a cousin
+    /// robot's policy next to this robot's own. Same as `[policy] per_policy_home = true`,
+    /// without touching the config file the other daemons read.
+    #[arg(long)]
+    per_policy_home: bool,
 }
 
 impl PolicyOverrides {
@@ -630,6 +636,9 @@ impl PolicyOverrides {
         }
         if let Some(enabled) = self.voltage_adapt {
             policy.voltage_adapt = enabled;
+        }
+        if self.per_policy_home {
+            policy.per_policy_home = true;
         }
         Ok(())
     }
