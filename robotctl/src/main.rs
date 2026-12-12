@@ -16,6 +16,7 @@ mod configure;
 mod duck;
 mod frame;
 mod imu_view;
+mod legcal;
 mod monitor;
 mod path_map;
 /// Exit codes. Stable — CI asserts on these.
@@ -147,6 +148,16 @@ enum Namespace {
         /// One JSON object per line, for piping somewhere.
         #[arg(long)]
         json: bool,
+    },
+    /// Estimate leg joint zero offsets from a standing recording. Measures and proposes only.
+    ///
+    /// Record with `robotctl monitor --json --hz 20 > stand.jsonl` while the robot stands still,
+    /// ideally a few different still postures (look around, lean). Fits the offsets that make both
+    /// soles flat, level and fixed relative to each other, and estimates the weight on each foot
+    /// from servo load. Never moves the robot and never writes a servo.
+    Legcal {
+        /// The recording: `robotctl monitor --json` lines.
+        recording: PathBuf,
     },
     /// Report robot health, camera statistics and running software.
     Health {
@@ -1899,6 +1910,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.namespace {
         Namespace::Frame { output } => frame::run(&cli.media_socket, &output),
         Namespace::Health { json } => run_health(&cli.robot_socket, json),
+        Namespace::Legcal { recording } => legcal::run(&recording).map_err(|e| Failure::new(exit::FAILED, e)),
         Namespace::Version { json } => run_version(&cli.robot_socket, json),
         Namespace::Monitor { hz, json } => monitor::run(
             &cli.robot_socket,
