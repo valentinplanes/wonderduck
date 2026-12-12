@@ -111,7 +111,13 @@ const fn bound_rest_position(mut position: [f64; NUM_JOINTS]) -> [f64; NUM_JOINT
 ///
 /// The HX joint direction is negative: a positive opening angle lowers the encoder count.
 /// A negative opening angle would drive past the closed stop instead.
-pub const MOUTH_CLOSED: f64 = 0.0;
+///
+/// ponytail: per-unit calibration knob. Commanding exactly 2048 made this duck's beak servo
+/// push against its closed stop forever (it rests at 2036–2047 under load, reports `moving`
+/// in 235/239 frames, 2.5–3.4 % load: the buzz). Closed is therefore commanded ~14 counts open
+/// of 2048 (0.022 rad, raw ≈ 2034), just past where the shut beak really sits. Re-measure on
+/// another duck: watch `servo_status[9]` with the beak shut and set this just past its raw.
+pub const MOUTH_CLOSED: f64 = 0.022;
 pub const MOUTH_OPEN: f64 = 39.375 * std::f64::consts::PI / 180.0;
 
 /// Mechanical travel for every joint, indexed as [`JOINT_NAMES`].
