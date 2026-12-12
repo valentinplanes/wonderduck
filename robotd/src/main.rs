@@ -4726,6 +4726,8 @@ async fn control_loop<T: RobotIo>(
     // The emotion being played, if any, and whether the head could be commanded last tick.
     let mut playing: Option<emotion::Playing> = None;
     let mut head_was_available = false;
+    // The policy that drove last tick, which decides whether an emotion's body pose is played.
+    let mut last_policy_label = String::new();
     let mut head_tracker = head_tracking::HeadTracker::default();
     let mut target_head_tracker = head_tracking::HeadTracker::default();
     let mut head_positioning: Option<(u16, head_tracking::HeadReturn)> = None;
@@ -6029,18 +6031,20 @@ async fn control_loop<T: RobotIo>(
         }
         let twist_age = if snapshot.motion_tracking.is_some() || snapshot.coordinated_tracking.is_some()
             || snapshot.maze.is_some() { Duration::ZERO } else { snapshot.twist_age };
-        // An emotion in progress has the head command and nothing else: the twist, the body and
-        // the mouth stay the clients'. It is over the moment the head stops being the policy's to
+        // An emotion in progress has the head command, and the body pose under the one policy
+        // that follows it; the twist and the mouth stay the clients'. It is over the moment the head stops being the policy's to
         // command (a fall, a skill, a sit, a stop, a rest, tracking), its sound included.
         let can_emote = head_was_available
             && snapshot.stop_generation == previous_stop_generation
             && snapshot.head_tracking.is_none() && snapshot.coordinated_tracking.is_none()
             && snapshot.motion_tracking.is_none() && snapshot.maze.is_none()
             && snapshot.head_position_handoff.is_none();
+        let mut emotion_body = None;
         if let Some(p) = playing.as_ref() {
             match p.frame(tick_start).filter(|_| can_emote) {
-                Some(head) => {
-                    requested.head = head;
+                Some(frame) => {
+                    requested.head = frame.head;
+                    emotion_body = frame.body_under(&last_policy_label);
                     // Freshly steered, so the idle yawn keeps out of the way; and no raw servo
                     // target from the last `robot.head`, which would bypass the command.
                     snapshot.head_age = Duration::ZERO;
@@ -6928,8 +6932,11 @@ async fn control_loop<T: RobotIo>(
         for (ema, target) in head_ema.iter_mut().zip(gated.head) {
             slew(ema, target, head_alpha);
         }
-        if snapshot.pose.active {
-            for (ema, target) in body_ema.iter_mut().zip(snapshot.pose.body) {
+        // An emotion's body pose goes where `robot.pose` goes, through the same smoothing, and
+        // snaps back to nominal the same way when it ends. Not by setting the pose intent
+        // active: that is a mode which takes the head away, and would end the emotion.
+        if let Some(body) = snapshot.pose.active.then_some(snapshot.pose.body).or(emotion_body) {
+            for (ema, target) in body_ema.iter_mut().zip(body) {
                 slew(ema, target, cmd_alpha);
             }
         } else {
@@ -7639,6 +7646,9 @@ async fn control_loop<T: RobotIo>(
             || (driving && !matches!(policy_label.as_ref(), "stand" | "walk" | "velstand"));
         let head_available = !head_takeover && driving && !inference_failed && bringup == Bringup::Ready;
         head_was_available = head_available;
+        if last_policy_label != policy_label.as_ref() {
+            last_policy_label = policy_label.as_ref().to_owned();
+        }
         let measured_head = fresh.as_ref().map(|sensors| [sensors.positions[6], sensors.positions[7]])
             .filter(|positions| positions.iter().all(|position| position.is_finite()));
         if snapshot.abandon_generation != previous_abandon_generation {
