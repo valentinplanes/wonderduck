@@ -1,32 +1,38 @@
-//! Emotions: a head timeline with a sound, played by name through `robot.do`.
+//! Emotions: a head and body-pose timeline with a sound, played by name through `robot.do`.
 //!
 //! Ported from upstream `pollen-robotics/microduck` (`robotd/src/emotion.rs`). The keyframes are
 //! the format of `pollen-robotics/microduck_emotions`, read as they are:
 //!
 //! ```json
-//! {"keyframes": [{"t": 0.0, "neck": 0.0, "head_pitch": 0.1, "head_yaw": 0.0, "head_roll": 0.0}, ...]}
+//! {"keyframes": [{"t": 0.0, "neck": 0.0, "head_pitch": 0.1, "head_yaw": 0.0, "head_roll": 0.0,
+//!                 "body_z": 0.0, "body_roll": 0.0, "body_pitch": 0.0}, ...]}
 //! ```
 //!
 //! An emotion is `<name>.json` with `<name>.wav` beside it as its sound, both in
 //! [`EMOTIONS_DIR`]. A file with a top-level `"gestures"` map instead (`gestures.json`) holds
-//! several at once, each `{"keys": [...], "sound": "<voice-bank tag>"}`; those are named
-//! `g_<name>` so they cannot shadow an emotion of the same name.
+//! several at once, each `{"keys": [...], "sound": "<voice-bank tag>"}`; those are named after
+//! the file's first letter (`gestures.json` gives `g_<name>`, `dances.json` gives `d_<name>`) so
+//! they cannot shadow an emotion of the same name.
 //!
-//! **It drives the policy's head command, nothing else.** While it plays, the head command comes
-//! from the keyframes, exactly as if a client sent `robot.head` every tick. So it reaches the
-//! motors through the same policy, smoothing and safety as a stick does, the legs keep doing what
-//! they were doing, and anything that takes the head away (a fall, a skill, a stop, tracking)
-//! ends it.
+//! **It drives the policy's commands, nothing below them.** While it plays, the head command
+//! comes from the keyframes, exactly as if a client sent `robot.head` every tick. So it reaches
+//! the motors through the same policy, smoothing and safety as a stick does, and anything that
+//! takes the head away (a fall, a skill, a stop, tracking) ends it.
 //!
-//! What upstream plays and this does not: the body pose (`body_pitch`, `body_z`), the mouth and
-//! `"skill": "sit"`. They are read and ignored. Hiwonder's loop treats an active body pose as a
-//! mode of its own (it cancels velocity motion and takes the head over), so an emotion that set
-//! it could not run on top of walking.
+//! **The body channels play only through the policy that follows them** ([`BODY_POLICY`]): they
+//! fill the body-pose command slots (z, roll, pitch) that `robot.pose` fills. Under any other
+//! policy the same animation plays its head alone; the walking network was trained with those
+//! slots at weight zero. The twist stays the clients', so a robot asked to walk leaves the stand
+//! policy and the body channels stop until it stands again.
+//!
+//! What upstream plays and this does not: the mouth and `"skill": "sit"`. They are read and
+//! ignored.
 //!
 //! Head values are deltas from the home pose, radians, `head_pitch` > 0 is beak down. A missing
 //! field is 0, and the emotion ends at the last keyframe. Values are clamped at load so that home
 //! plus delta stays inside [`JOINT_LIMITS`]; upstream's `curious` and `mock` roll the head further
-//! than this robot's ±17°.
+//! than this robot's ±17°. Body values are offsets from the nominal stance, clamped at load to
+//! the ranges below.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,6 +51,17 @@ pub const EMOTIONS_DIR: &str = "/var/lib/robot/emotions";
 /// order (neck_pitch, head_pitch, head_yaw, head_roll).
 const NECK_INDEX: usize = 5;
 
+/// The policy whose observation's body-pose slots are trained, by the label the controller
+/// reports. `walk` ignores them.
+pub const BODY_POLICY: &str = "stand";
+
+/// Body-pose ranges the standing policy was checked to follow without falling, in the CPU replay
+/// simulator (roll and pitch at 80-95 %, height at about 55 %, up to about 3 Hz). Not yet
+/// checked on a robot: these are the knobs to tighten if it wobbles.
+pub const BODY_Z_RANGE_M: (f64, f64) = (-0.020, 0.010);
+pub const BODY_ROLL_MAX_RAD: f64 = 20.0 * std::f64::consts::PI / 180.0;
+pub const BODY_PITCH_MAX_RAD: f64 = 15.0 * std::f64::consts::PI / 180.0;
+
 /// Voice-bank tags a gesture may name. One-shots only: `wheee` is a held ride and `mouth` a
 /// playlist, neither of which is a sound to fire once.
 const SOUND_TAGS: [&str; 6] = ["alarm", "greet", "inquire", "peck", "chirp", "coo"];
@@ -58,6 +75,26 @@ struct Key {
     head_pitch: f64,
     head_yaw: f64,
     head_roll: f64,
+    body_z: f64,
+    body_roll: f64,
+    body_pitch: f64,
+}
+
+/// What an emotion asks for at one instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    /// Neck pitch, head pitch, head yaw, head roll: the head command's order.
+    pub head: [f64; 4],
+    /// z, roll, pitch: the body pose's order. Read it through [`Frame::body_under`].
+    body: [f64; 3],
+}
+
+impl Frame {
+    /// The body pose to command while `policy` drives, or `None` when that policy does not
+    /// follow one, in which case the body command is left exactly as it was.
+    pub fn body_under(&self, policy: &str) -> Option<[f64; 3]> {
+        (policy == BODY_POLICY).then_some(self.body)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -86,8 +123,8 @@ pub enum Sound {
 /// One emotion, loaded.
 #[derive(Debug)]
 pub struct Emotion {
-    /// Time and head command (neck_pitch, head_pitch, head_yaw, head_roll), within joint limits.
-    keys: Vec<(f64, [f64; 4])>,
+    /// Time and what is asked for then, within the head's joint limits and the body ranges.
+    keys: Vec<(f64, Frame)>,
     sound: Option<Sound>,
 }
 
@@ -102,7 +139,8 @@ impl Emotion {
         let mut out = Vec::with_capacity(keys.len());
         for (i, k) in keys.iter().enumerate() {
             let mut head = [k.neck, k.head_pitch, k.head_yaw, k.head_roll];
-            if !k.t.is_finite() || head.iter().any(|v| !v.is_finite()) {
+            let body = [k.body_z, k.body_roll, k.body_pitch];
+            if !k.t.is_finite() || head.iter().chain(&body).any(|v| !v.is_finite()) {
                 return Err(format!("keyframe {i} has a value that is not a number"));
             }
             if i > 0 && k.t <= keys[i - 1].t {
@@ -113,7 +151,12 @@ impl Emotion {
                 let home = DEFAULT_POSITION[NECK_INDEX + j];
                 *v = v.clamp(lower - home, upper - home);
             }
-            out.push((k.t, head));
+            let body = [
+                body[0].clamp(BODY_Z_RANGE_M.0, BODY_Z_RANGE_M.1),
+                body[1].clamp(-BODY_ROLL_MAX_RAD, BODY_ROLL_MAX_RAD),
+                body[2].clamp(-BODY_PITCH_MAX_RAD, BODY_PITCH_MAX_RAD),
+            ];
+            out.push((k.t, Frame { head, body }));
         }
         Ok(Self { keys: out, sound })
     }
@@ -122,8 +165,8 @@ impl Emotion {
         self.sound.as_ref()
     }
 
-    /// The head command `t` seconds in, interpolated between keyframes, or `None` past the last.
-    pub fn frame_at(&self, t: f64) -> Option<[f64; 4]> {
+    /// The frame `t` seconds in, interpolated between keyframes, or `None` past the last.
+    pub fn frame_at(&self, t: f64) -> Option<Frame> {
         let last = self.keys.last()?;
         if t > last.0 {
             return None;
@@ -133,8 +176,13 @@ impl Emotion {
             0 => (&self.keys[0], &self.keys[0]),
             i => (&self.keys[i - 1], &self.keys[i]),
         };
-        let w = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
-        Some(std::array::from_fn(|j| a.1[j] + (b.1[j] - a.1[j]) * w))
+        let w = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+        // This form is exact at both ends, so a keyframe at a limit is played at that limit.
+        let lerp = |x: f64, y: f64| x * (1.0 - w) + y * w;
+        Some(Frame {
+            head: std::array::from_fn(|j| lerp(a.1.head[j], b.1.head[j])),
+            body: std::array::from_fn(|j| lerp(a.1.body[j], b.1.body[j])),
+        })
     }
 }
 
@@ -152,7 +200,7 @@ fn parse(text: &str, stem: &str, wav: Option<PathBuf>) -> Result<Vec<(String, Em
                 SOUND_TAGS.iter().find(|known| **known == tag).copied().map(Sound::Tag)
             });
             let emotion = Emotion::new(gesture.keys, sound).map_err(|e| format!("{name}: {e}"))?;
-            Ok((format!("g_{name}"), emotion))
+            Ok((format!("{}_{name}", &stem[..stem.len().min(1)]), emotion))
         })
         .collect()
 }
@@ -231,8 +279,8 @@ impl Playing {
         }
     }
 
-    /// This tick's head command, or `None` once it is over.
-    pub fn frame(&self, now: Instant) -> Option<[f64; 4]> {
+    /// This tick's frame, or `None` once it is over.
+    pub fn frame(&self, now: Instant) -> Option<Frame> {
         self.emotion
             .frame_at(now.duration_since(self.since).as_secs_f64())
     }
@@ -266,24 +314,26 @@ mod tests {
             r#"{"keyframes": [{"t": 0.0, "head_pitch": 0.0, "head_yaw": 0.2},
                               {"t": 0.1, "head_pitch": 0.4, "head_yaw": -0.2}]}"#,
         );
-        let mid = e.frame_at(0.05).expect("playing");
+        let mid = e.frame_at(0.05).expect("playing").head;
         assert!((mid[1] - 0.2).abs() < 1e-9);
         assert!(mid[2].abs() < 1e-9);
-        assert!((e.frame_at(0.025).expect("playing")[1] - 0.1).abs() < 1e-9);
-        assert_eq!(e.frame_at(0.0).expect("first keyframe"), [0.0, 0.0, 0.2, 0.0]);
-        assert_eq!(e.frame_at(0.1).expect("last keyframe")[1], 0.4);
+        assert!((e.frame_at(0.025).expect("playing").head[1] - 0.1).abs() < 1e-9);
+        assert_eq!(e.frame_at(0.0).expect("first keyframe").head, [0.0, 0.0, 0.2, 0.0]);
+        assert_eq!(e.frame_at(0.1).expect("last keyframe").head[1], 0.4);
         assert_eq!(e.frame_at(0.11), None, "over after the last keyframe");
     }
 
     /// The format is the emotions repo's, which carries fields this player has no use for
-    /// (`twist`, `soften`, `relax`, the body and the mouth). None may refuse a file.
+    /// (`twist`, `soften`, `relax`, the mouth, the sit). None may refuse a file.
     #[test]
     fn unknown_fields_are_ignored_and_missing_ones_are_zero() {
         let e = emotion(
             r#"{"step_s": 0.1, "keyframes": [{"t": 0.0, "twist": [0, 0, 0], "soften": false,
-                 "relax": false, "body_z": -0.01, "mouth": 1.0, "skill": "sit", "head_yaw": 0.3}]}"#,
+                 "relax": false, "mouth": 1.0, "skill": "sit", "head_yaw": 0.3}]}"#,
         );
-        assert_eq!(e.frame_at(0.0).expect("playing"), [0.0, 0.0, 0.3, 0.0]);
+        let f = e.frame_at(0.0).expect("playing");
+        assert_eq!(f.head, [0.0, 0.0, 0.3, 0.0]);
+        assert_eq!(f.body_under(BODY_POLICY), Some([0.0; 3]));
     }
 
     #[test]
@@ -299,9 +349,41 @@ mod tests {
     #[test]
     fn a_keyframe_past_the_joint_travel_is_clamped_to_it() {
         let e = emotion(r#"{"keyframes": [{"t": 0.0, "head_roll": 1.0, "neck": 3.0}]}"#);
-        let head = e.frame_at(0.0).unwrap();
+        let head = e.frame_at(0.0).unwrap().head;
         assert_eq!(head[3], JOINT_LIMITS[8].1 - DEFAULT_POSITION[8]);
         assert_eq!(head[0], JOINT_LIMITS[5].1 - DEFAULT_POSITION[5]);
+    }
+
+    #[test]
+    fn body_channels_load_interpolate_and_clamp() {
+        let e = emotion(
+            r#"{"keyframes": [{"t": 0.0},
+                 {"t": 0.2, "body_z": -0.01, "body_roll": 0.2, "body_pitch": -0.1},
+                 {"t": 0.4, "body_z": 0.5, "body_roll": -9.0, "body_pitch": 9.0},
+                 {"t": 0.6, "body_z": -0.5}]}"#,
+        );
+        let body = |t: f64| e.frame_at(t).expect("playing").body_under(BODY_POLICY).unwrap();
+        assert_eq!(body(0.0), [0.0; 3]);
+        assert_eq!(body(0.2), [-0.01, 0.2, -0.1]);
+        for (got, want) in body(0.1).iter().zip([-0.005, 0.1, -0.05]) {
+            assert!((got - want).abs() < 1e-12);
+        }
+        assert_eq!(body(0.4), [BODY_Z_RANGE_M.1, -BODY_ROLL_MAX_RAD, BODY_PITCH_MAX_RAD]);
+        assert_eq!(body(0.6)[0], BODY_Z_RANGE_M.0);
+        assert!(parse(r#"{"keyframes": [{"t": 0.0, "body_roll": 1e999}]}"#, "x", None).is_err());
+    }
+
+    /// The same frame under a policy that does not follow the body pose: the head still plays,
+    /// and there is no body command at all, so the loop leaves its own untouched.
+    #[test]
+    fn the_body_is_commanded_only_under_the_stand_policy() {
+        let e = emotion(r#"{"keyframes": [{"t": 0.0, "head_yaw": 0.3, "body_roll": 0.2}]}"#);
+        let f = e.frame_at(0.0).expect("playing");
+        assert_eq!(f.body_under("stand"), Some([0.0, 0.2, 0.0]));
+        for policy in ["walk", "velstand", "sit", "roulade", ""] {
+            assert_eq!(f.body_under(policy), None, "{policy}");
+            assert_eq!(f.head[2], 0.3);
+        }
     }
 
     #[test]
@@ -342,7 +424,7 @@ mod tests {
     }
 
     /// Every file in `robotd/emotions/` is one robotd plays: the 13 upstream emotions, each with
-    /// its wav, and the 18 gestures of `gestures.json`.
+    /// its wav, the 18 gestures of `gestures.json` and the dance of `dances.json`.
     #[test]
     fn the_shipped_emotions_and_gestures_all_load() {
         let library = Library::load(&shipped());
@@ -358,6 +440,7 @@ mod tests {
             "g_surprised", "g_thinking", "g_yes", "g_yes_eager",
         ];
         let mut wanted: Vec<&str> = emotions.iter().chain(&gestures).copied().collect();
+        wanted.push("d_groove_110");
         wanted.sort();
         assert_eq!(names, wanted);
         for name in emotions {
@@ -365,20 +448,32 @@ mod tests {
             assert!(matches!(sound, Some(Sound::File(_))), "{name} has no wav");
         }
         assert_eq!(library.get("g_yes").unwrap().sound(), Some(&Sound::Tag("chirp")));
+        let dance = library.get("d_groove_110").unwrap();
+        assert_eq!(dance.keys.len(), 259);
+        assert!((dance.keys.last().unwrap().0 - 18.155).abs() < 1e-9);
+        assert!(dance.keys.iter().any(|(_, f)| f.body[1] != 0.0), "the dance has no body roll");
     }
 
-    /// Played at the control rate and finer, no shipped emotion or gesture ever asks a head
-    /// joint for an angle outside its travel.
+    /// Played at the control rate and finer, nothing shipped ever asks a head joint for an angle
+    /// outside its travel, or the body for a pose outside the checked ranges.
     #[test]
     fn every_commanded_head_angle_stays_within_the_joint_limits() {
         let library = Library::load(&shipped());
-        assert_eq!(library.names().count(), 31);
+        assert_eq!(library.names().count(), 32);
         for (name, e) in &library.0 {
             let end = e.keys.last().unwrap().0;
             assert!(end > 0.0 && e.frame_at(end).is_some(), "{name} does not play");
             let mut t = 0.0;
-            while let Some(head) = e.frame_at(t) {
-                for (j, delta) in head.iter().enumerate() {
+            while let Some(frame) = e.frame_at(t) {
+                let [z, roll, pitch] = frame.body;
+                assert!(
+                    (BODY_Z_RANGE_M.0 - 1e-12..=BODY_Z_RANGE_M.1 + 1e-12).contains(&z)
+                        && roll.abs() <= BODY_ROLL_MAX_RAD + 1e-12
+                        && pitch.abs() <= BODY_PITCH_MAX_RAD + 1e-12,
+                    "{name} at {t:.3}s: body {:?}",
+                    frame.body
+                );
+                for (j, delta) in frame.head.iter().enumerate() {
                     let (lower, upper) = JOINT_LIMITS[NECK_INDEX + j];
                     let angle = DEFAULT_POSITION[NECK_INDEX + j] + delta;
                     assert!(
