@@ -305,6 +305,11 @@ pub const REGISTRY: &[Entry] = &[
         "How long the fall verdict holds before the gains drop",
     ),
     entry(
+        "safety.limp_fall_arm_rate",
+        Kind::Float,
+        "Angular rate under which an upright second arms the fall reflex, rad/s",
+    ),
+    entry(
         "safety.limp_fall_still_rate",
         Kind::Float,
         "Angular rate below which the robot counts as landed, rad/s",

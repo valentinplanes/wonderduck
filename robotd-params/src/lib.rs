@@ -1541,6 +1541,9 @@ pub struct SafetyParams {
     /// longer than a footfall impulse, short enough to leave most of the fall to limp
     /// through.
     pub limp_fall_debounce_ms: u64,
+    /// Angular rate, rad/s, under which an upright second arms the fall reflex. 0.3 is
+    /// quiet standing only; about 3.0 also arms while walking.
+    pub limp_fall_arm_rate: f64,
     /// Angular-rate magnitude below which the robot counts as having landed, rad/s.
     pub limp_fall_still_rate: f64,
     /// How long it has to stay that still before the limp ends.
@@ -1604,6 +1607,7 @@ impl Default for SafetyParams {
             limp_fall_predict_z: -0.5,
             limp_fall_lookahead_ms: 300,
             limp_fall_debounce_ms: 60,
+            limp_fall_arm_rate: 0.3,
             limp_fall_still_rate: 1.0,
             limp_fall_still_ms: 200,
             limp_fall_max_ms: 1500,
