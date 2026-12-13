@@ -64,7 +64,11 @@ pub const BODY_PITCH_MAX_RAD: f64 = 15.0 * std::f64::consts::PI / 180.0;
 
 /// Voice-bank tags a gesture may name. One-shots only: `wheee` is a held ride and `mouth` a
 /// playlist, neither of which is a sound to fire once.
-const SOUND_TAGS: [&str; 6] = ["alarm", "greet", "inquire", "peck", "chirp", "coo"];
+const SOUND_TAGS: [&str; 17] = [
+    "alarm", "greet", "inquire", "peck", "chirp", "coo",
+    "happy", "excited", "content", "curious", "surprised", "sad", "annoyed", "sleepy",
+    "babble", "babble_ask", "babble_exclaim",
+];
 
 /// One keyframe as the file has it. Fields this player has no use for are ignored.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -477,7 +481,8 @@ mod tests {
             let sound = library.get(name).unwrap().sound();
             assert!(matches!(sound, Some(Sound::File(_))), "{name} has no wav");
         }
-        assert_eq!(library.get("g_yes").unwrap().sound(), Some(&Sound::Tag("chirp")));
+        assert_eq!(library.get("g_yes").unwrap().sound(), Some(&Sound::Tag("happy")));
+        assert_eq!(library.get("g_laugh").unwrap().sound(), Some(&Sound::Tag("excited")));
         let dance = library.get("d_groove_110").unwrap();
         assert_eq!(dance.keys.len(), 259);
         assert!((dance.keys.last().unwrap().0 - 18.155).abs() < 1e-9);
