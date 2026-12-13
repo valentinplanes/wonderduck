@@ -798,11 +798,6 @@ pub struct SkillDef {
     /// is set, before it starts coming back.
     pub duration: f64,
 
-    /// A voice-bank tag (`excited`, `babble_exclaim` …) played when the skill starts, so an
-    /// animation clip is not silent. Absent means no sound, as before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sound: Option<String>,
-
     /// The twist this skill's network is fed while it runs.
     ///
     /// Zeros for most of them, which is what a policy trained with `zero_command_padding`
@@ -1181,7 +1176,6 @@ fn fallback_skills() -> Vec<SkillDef> {
         // in its own `name` field; this is the same thing for a set that predates it.
         path: Some(PathBuf::from(POLICY_DIR).join(file)),
         duration: 0.5,
-        sound: None,
         chain: false,
         command: [0.0; 3],
         unwind: [0.0; 3],
@@ -1194,7 +1188,6 @@ fn fallback_skills() -> Vec<SkillDef> {
             name: "roulade".to_owned(),
             path: None,
             duration: 1.0,
-            sound: None,
             // Holding the button chains rolls, which is how the prototype maps a held trigger
             // onto a one-shot.
             chain: true,
@@ -2080,14 +2073,4 @@ mod migration_tests {
         }
         std::fs::remove_file(path).unwrap();
     }
-}
-
-#[cfg(test)]
-#[test]
-fn a_skill_may_name_its_sound() {
-    let def: SkillDef = toml::from_str("name = \"clip_shy\"\nduration = 3.5\nsound = \"content\"").unwrap();
-    assert_eq!(def.sound.as_deref(), Some("content"));
-    let silent: SkillDef = toml::from_str("name = \"kick_left\"\nduration = 0.5").unwrap();
-    assert_eq!(silent.sound, None);
-    assert!(!toml::to_string(&silent).unwrap().contains("sound"));
 }
