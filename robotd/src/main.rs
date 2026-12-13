@@ -6287,7 +6287,13 @@ async fn control_loop<T: RobotIo>(
                         Ok(())
                     }
                 } else if let Some(controller) = controller.as_mut() {
-                    start_requested_skill(controller, &request.name)
+                    let started = start_requested_skill(controller, &request.name);
+                    let sound = controller.skill_names().iter().position(|skill| *skill == request.name)
+                        .and_then(|index| controller.skill_sound(index));
+                    if let (Ok(()), Some(voice), Some(tag)) = (&started, voice.as_mut(), sound) {
+                        voice.play(tag, false);
+                    }
+                    started
                 } else {
                     Err("the policy is not ready")
                 };
@@ -6341,6 +6347,9 @@ async fn control_loop<T: RobotIo>(
                             Ok(true) => {
                                 manual_action_started = true;
                                 tracing::warn!(skill = %name, "skill started");
+                                if let (Some(voice), Some(tag)) = (voice.as_mut(), controller.skill_sound(index)) {
+                                    voice.play(tag, false);
+                                }
                             }
                             Ok(false) => {}
                             Err(reason) => {
@@ -10424,6 +10433,7 @@ fn set_skill_request(
         name: p.name.clone(),
         path,
         duration,
+        sound: None,
         command: p
             .command
             .or(existing.as_ref().map(|s| s.command))
