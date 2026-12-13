@@ -26,6 +26,7 @@
 //! Left stick      forward / back / strafe
 //! Right stick     turn left / right
 //! In head drive   left stick walks and strafes, right stick adjusts HX pitch and yaw, X / B turn
+//! ZL + A/B/X/Y    gesture: yes / no / laugh / curious (ZL alone opens the mouth after 0.2 s)
 //! Select          initialize to HOME, then toggle the policy on later releases
 //! Start           short press initializes and enables the policy, and centers the head on HX
 //! Start, 3 s      request rest
@@ -69,6 +70,7 @@ use duck_ipc_proto as proto;
 use gilrs::{Axis, Button, Gilrs, GilrsBuilder, MappingSource};
 
 mod aim;
+mod chord;
 mod connection;
 mod control;
 mod head_feedback;
@@ -684,6 +686,7 @@ fn run_session(
     let mut rest_rearm_required = false;
     let mut pick_mouth = PickMouth::default();
     let mut mouth_gesture = proto::mouth_gesture::MouthGesture::default();
+    let mut zl_chord = chord::ZlChord::default();
     // The continuous intents, and the buffer this tick's are built in. Both live across
     // ticks so a steady state neither allocates nor re-sends — see [`Continuous`].
     let mut continuous = Continuous::default();
@@ -772,6 +775,14 @@ fn run_session(
                 _ => {}
             }
             match event.event {
+                gilrs::EventType::ButtonPressed(button, _)
+                    if chord::ZlChord::held(gilrs.gamepad(event.id).button_data(Button::LeftTrigger2)
+                        .map_or(0.0, |d| f64::from(d.value())))
+                        && let Some(gesture) = chord::gesture(by_label(nintendo, button)) =>
+                {
+                    zl_chord.chord();
+                    pressed.push(gesture);
+                }
                 gilrs::EventType::ButtonPressed(button, _) => match by_label(nintendo, button) {
                     // gilrs names the *bumpers* `LeftTrigger`/`RightTrigger`; the analog
                     // triggers are `LeftTrigger2`/`RightTrigger2`. Getting that backwards binds
@@ -1092,7 +1103,9 @@ fn run_session(
         // one with the list it does have, which is a better error than this side could give.
         for button in &pressed {
             // An empty binding is a button switched off on purpose, not a fault.
-            let skill = if *button == "y" {
+            let skill = if button.starts_with("g_") {
+                button
+            } else if *button == "y" {
                 "ground_pick"
             } else {
                 bindings.skill(button).unwrap_or_default()
@@ -1154,6 +1167,8 @@ fn run_session(
         // An accepted pick opens and closes the mouth; L2 can take over manually.
         let lt = pad.button_data(Button::LeftTrigger2).map(|d| d.value()).unwrap_or(0.0) as f64;
         let now = Instant::now();
+        let zl_held = chord::ZlChord::held(lt);
+        let lt = zl_chord.mouth(lt, now);
         let mouth = pick_mouth.output(now, lt);
         // Third-person idle life: glances and the occasional yawn while nobody drives.
         let idle_out = if head_drive {
@@ -1174,8 +1189,9 @@ fn run_session(
             backward: pad.is_pressed(Button::DPadDown),
             left: pad.is_pressed(Button::DPadLeft),
             right: pad.is_pressed(Button::DPadRight),
-            turn_left: pad.is_pressed(by_label(nintendo_pad(&pad), Button::West)),
-            turn_right: pad.is_pressed(by_label(nintendo_pad(&pad), Button::East)),
+            // With ZL held, X and B are gesture keys, not turns.
+            turn_left: !zl_held && pad.is_pressed(by_label(nintendo_pad(&pad), Button::West)),
+            turn_right: !zl_held && pad.is_pressed(by_label(nintendo_pad(&pad), Button::East)),
         };
         let buttons_driving = digital.active();
         if buttons_driving && !buttons_were_driving
