@@ -461,7 +461,7 @@ impl Model {
                 let mut views = Vec::with_capacity(lease.outputs.len());
                 for output in &lease.outputs {
                     if output.buf.is_null()
-                        || output.size as usize % std::mem::size_of::<f32>() != 0
+                        || !(output.size as usize).is_multiple_of(std::mem::size_of::<f32>())
                         || !(output.buf as usize).is_multiple_of(std::mem::align_of::<f32>())
                     {
                         bail!("runtime returned an invalid output buffer");

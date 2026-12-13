@@ -323,11 +323,10 @@ impl CameraSupervisor {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
-        if let Some(task) = self.task.take() {
-            if let Err(error) = task.await {
+        if let Some(task) = self.task.take()
+            && let Err(error) = task.await {
                 tracing::error!(%error, "camera supervisor failed");
             }
-        }
     }
 }
 

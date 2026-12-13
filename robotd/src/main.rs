@@ -17,6 +17,10 @@
 //! publishes and never calls into the loop — a wedged loop reports itself unhealthy rather
 //! than hanging the caller.
 
+// robotd runs on Linux only: elsewhere (a developer's Mac running the tests) the hardware
+// paths are compiled out, which leaves their helpers unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_variables, unused_mut))]
+
 mod camera_process;
 mod control;
 mod emergency_relax;
@@ -537,12 +541,11 @@ impl Args {
 
     fn selected_imu_source(&self) -> Result<ImuSource, String> {
         let source = self.imu_source.unwrap_or_default();
-        if let Some(reference) = self.reference_imu_source {
-            if reference == ImuSource::Id200Host || reference == source
-                || reference.bus_id().is_some_and(|id| source.bus_id() == Some(id)) {
+        if let Some(reference) = self.reference_imu_source
+            && (reference == ImuSource::Id200Host || reference == source
+                || reference.bus_id().is_some_and(|id| source.bus_id() == Some(id))) {
                 return Err("--reference-imu-source must select a different physical IMU, without host fusion".into());
             }
-        }
         if self.imu_last && !source.shared_bus() {
             return Err("--imu-last requires a shared-bus IMU source".into());
         }
@@ -1992,11 +1995,10 @@ async fn run_robotd() -> ExitCode {
     drop(gamepad);
     drop(web);
 
-    if sit_on_exit {
-        if !wait_for_exit_sit(&state, &intents, EXIT_SIT_TIMEOUT).await {
+    if sit_on_exit
+        && !wait_for_exit_sit(&state, &intents, EXIT_SIT_TIMEOUT).await {
             tracing::warn!("exit sit timed out; releasing torque");
         }
-    }
 
     // Ask the loop to stop and let it finish the tick it is in, rather than aborting
     // mid-transaction and leaving a half-written packet on the bus.
@@ -2231,13 +2233,12 @@ fn spawn_control_thread(
                 return;
             }
             #[cfg(target_os = "linux")]
-            if !fake && sim.is_none() {
-                if let Err(error) = control_scheduling::configure(control_nice) {
+            if !fake && sim.is_none()
+                && let Err(error) = control_scheduling::configure(control_nice) {
                     tracing::error!(%error, control_nice,
                         "cannot configure physical control thread scheduling");
                     return;
                 }
-            }
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
@@ -2315,12 +2316,11 @@ fn spawn_control_thread(
                     {
                         let hx = &mut io;
                         hx.set_record_feedback(record_extended_servo_feedback);
-                        if let Some(source) = reference_imu_source {
-                            if let Err(error) = hx.set_reference_imu_source(source) {
+                        if let Some(source) = reference_imu_source
+                            && let Err(error) = hx.set_reference_imu_source(source) {
                                 tracing::error!(%error, "cannot configure reference IMU");
                                 return;
                             }
-                        }
                         if let Err(error) = hx.prepare_imu_reference() {
                             tracing::error!(%error, "cannot prepare selected recording reference");
                             return;
@@ -3161,12 +3161,11 @@ fn check_open_bus(io: &mut BusIo, bus: &params::Bus, attempt: u32, imu_source: I
             if loud { tracing::error!(%error, "cannot confirm unified MCU gyro bias"); }
             return false;
         }
-        if imu_source.shared_bus() {
-            if let Err(error) = hx.configure_accel_calibration(use_accel_calibration) {
+        if imu_source.shared_bus()
+            && let Err(error) = hx.configure_accel_calibration(use_accel_calibration) {
                 tracing::error!(%error, "cannot configure MCU acceleration calibration");
                 return false;
             }
-        }
         if let Err(error) = hx.report_accel_calibration() {
             tracing::error!(%error, "cannot confirm MCU calibration and gyro wire contract");
             return false;
@@ -3284,6 +3283,8 @@ impl RestRamp {
     }
 }
 
+// One lives per rest; the size difference costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum RestMotion {
     Ramp(RestRamp),
     Action { playback: rest_action::Playback, gain: u16 },
@@ -3621,8 +3622,10 @@ fn status_sensors(observation: &proto::DeviceObservation, now_ns: u64) -> Option
     let quat = imu.quaternion_wxyz?;
     let gravity = imu.gravity?;
     if gyro.iter().chain(quat.iter()).chain(gravity.iter()).any(|value| !value.is_finite()) { return None; }
-    let mut sensors = duck_control::Sensors::default();
-    sensors.imu = duck_control::imu::ImuData { gyro, gyro_unfiltered: gyro, gravity, quat };
+    let mut sensors = duck_control::Sensors {
+        imu: duck_control::imu::ImuData { gyro, gyro_unfiltered: gyro, gravity, quat },
+        ..duck_control::Sensors::default()
+    };
     let mut servo_status = [proto::ServoStatus::default(); NUM_JOINTS];
     let mut minimum: Option<f64> = None;
     for (joint, id) in duck_control::model::JOINT_IDS.iter().copied().enumerate() {
@@ -3844,14 +3847,13 @@ impl ReadOnlyStatusSession {
         io.set_status_individual(false);
         self.active = false;
         self.schedule.reset();
-        if self.owns_marker && !state.status_bus_fault.load(Ordering::Acquire) {
-            if let Err(error) = status_bus::complete(&state.status_journal) {
+        if self.owns_marker && !state.status_bus_fault.load(Ordering::Acquire)
+            && let Err(error) = status_bus::complete(&state.status_journal) {
                 io.quarantine_status();
                 state.status_bus_fault.store(true, Ordering::Release);
                 self.owns_marker = false;
                 return Err(error.to_string());
             }
-        }
         self.owns_marker = false;
         Ok(())
     }
@@ -5045,13 +5047,12 @@ async fn control_loop<T: RobotIo>(
             let guard = state.human_control.lock();
             (guard.emergency_release_active(), guard.partial_maintenance())
         };
-        if emergency_active && partial_maintenance {
-            if let Err(error) = status_only.close(&mut safety, &state) {
+        if emergency_active && partial_maintenance
+            && let Err(error) = status_only.close(&mut safety, &state) {
                 state.human_control.lock().finish_maintenance_handoff(
                     human_control::MaintenancePhase::Failed, Some(error));
                 continue;
             }
-        }
         if emergency_active && !partial_maintenance {
             // A failed release stays locked until an explicit retry succeeds.
             // The status page may still inspect the exclusively owned bus one
@@ -6779,11 +6780,10 @@ async fn control_loop<T: RobotIo>(
         if snapshot.gamepad_twist && (other_unsafe_motion || stop_requires_cancel) {
             intents.cancel_gamepad_twist(snapshot.gamepad_rearmed_stop_generation);
         }
-        if unsafe_motion || !safety.imu_ready() || powered_off {
-            if let Some(controller) = controller.as_mut() {
+        if (unsafe_motion || !safety.imu_ready() || powered_off)
+            && let Some(controller) = controller.as_mut() {
                 controller.cancel_precision();
             }
-        }
         if let Some(request) = intents.take_precision() {
             match request.params {
                 proto::PrecisionMoveParams::Cancel => {
@@ -7834,9 +7834,7 @@ async fn control_loop<T: RobotIo>(
                             playback.confirm_sent(Instant::now());
                         }
                         Ok(applied)
-                    } else if status_pose_latched && status_actively_holding {
-                        safety.hold_torque_only(targets, gain)
-                    } else if torque_only_passive_hold {
+                    } else if (status_pose_latched && status_actively_holding) || torque_only_passive_hold {
                         safety.hold_torque_only(targets, gain)
                     } else {
                         safety.apply(targets, hold, gain)
@@ -8274,12 +8272,11 @@ async fn control_loop<T: RobotIo>(
         }
         return;
     }
-    if status_session_open {
-        if let Err(error) = status_bus::complete(&state.status_journal) {
+    if status_session_open
+        && let Err(error) = status_bus::complete(&state.status_journal) {
             tracing::error!(%error, "cannot close status session on shutdown");
             return;
         }
-    }
     if maintenance_parked {
         tracing::error!("control loop stopped while the motor bus was owned by maintenance");
         return;

@@ -1602,16 +1602,11 @@ impl Default for SafetyParams {
 
 /// Serial protocol used by the motor/IMU bus.
 ///
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BusProtocol {
+    #[default]
     Hx,
-}
-
-impl Default for BusProtocol {
-    fn default() -> Self {
-        Self::Hx
-    }
 }
 
 impl BusProtocol {

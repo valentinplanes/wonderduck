@@ -184,7 +184,7 @@ mod tests {
             config,
             PolicyOverrides::default(),
             period,
-            Arc::new(|| {}),
+            Arc::new(|_| {}),
             None,
             Some(floor),
         );

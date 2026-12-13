@@ -1,4 +1,7 @@
 //! Six-axis module fusion over Linux I2C, sampled independently of the servo bus.
+// The I2C reader runs only on Linux; elsewhere the module keeps its constants for the shared
+// mounting maths, and the reader's parts are unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

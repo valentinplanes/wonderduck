@@ -100,7 +100,7 @@ fn run_bus_with_state<T>(
     let mut slave = -1;
     assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(),
         std::ptr::null(), std::ptr::null()) }, 0);
-    let mut name = [0i8; 128];
+    let mut name = [0 as libc::c_char; 128];
     assert_eq!(unsafe { libc::ttyname_r(slave, name.as_mut_ptr(), name.len()) }, 0);
     let path = unsafe { CStr::from_ptr(name.as_ptr()) }.to_str().unwrap().to_owned();
     let mut io = HxIo::open(&path).expect("open simulated HX serial port");

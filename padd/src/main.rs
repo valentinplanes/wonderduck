@@ -690,8 +690,8 @@ fn run_session(
                 gilrs::EventType::ButtonReleased(button, _) => start.button(button, false, tick),
                 _ => {}
             }
-            match event.event {
-                gilrs::EventType::ButtonPressed(button, _) => match button {
+            if let gilrs::EventType::ButtonPressed(button, _) = event.event {
+                match button {
                     // gilrs names the *bumpers* `LeftTrigger`/`RightTrigger`; the analog
                     // triggers are `LeftTrigger2`/`RightTrigger2`. Getting that backwards binds
                     // a skill to a control nobody presses.
@@ -701,8 +701,7 @@ fn run_session(
                     Button::RightTrigger => pressed.push("rb"),
                     // Home. Not bindable: it is not a skill, and the robot owns the toggle.
                     _ => {}
-                },
-                _ => {}
+                }
             }
         }
 
@@ -1052,7 +1051,7 @@ fn run_session(
         mouth_gesture.update(lt, true, now);
         let press_sound = mouth_gesture.take_press(now, period);
 
-        let walk_drive = walking_limits(&drive, &args, args.max_linear.max(0.0), args.max_angular.max(0.0));
+        let walk_drive = walking_limits(&drive, args, args.max_linear.max(0.0), args.max_angular.max(0.0));
         let limits = DriveLimits {
             drive: &walk_drive,
         };

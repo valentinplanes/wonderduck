@@ -43,9 +43,7 @@ impl Texture {
                 }
                 let bright = (by.saturating_sub(1)..(by + 2).min(self.lines)).any(|j| {
                     self.tiles[j * self.cols + bx.saturating_sub(1)
-                        ..j * self.cols + (bx + 2).min(self.cols)]
-                        .iter()
-                        .any(|v| *v == 2)
+                        ..j * self.cols + (bx + 2).min(self.cols)].contains(&2)
                 });
                 if bright {
                     self.tiles[i] = 0;
@@ -215,8 +213,8 @@ pub(crate) fn filter_nv12(
 ) -> bool {
     if width == 0
         || height == 0
-        || width % 2 != 0
-        || height % 2 != 0
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
         || !fits(y, y_stride, width, height)
         || !fits(uv, uv_stride, width, height / 2)
     {
@@ -370,7 +368,7 @@ fn filter_row<const R: usize>(
                 bottom[x + 2],
             ];
             let (_, median, _) = nine.select_nth_unstable(4);
-            ((u16::from(mid[x]) + u16::from(*median) + 1) / 2) as u8
+            (u16::from(mid[x]) + u16::from(*median)).div_ceil(2) as u8
         };
     }
 }

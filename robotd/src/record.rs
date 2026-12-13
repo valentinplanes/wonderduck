@@ -561,6 +561,9 @@ pub struct RecordSender {
     flush_pending: Arc<AtomicBool>,
 }
 
+// A sample is sent by value every tick; boxing it would allocate in the control loop, and
+// `Flush` is rare.
+#[allow(clippy::large_enum_variant)]
 enum RecordItem {
     Sample(Sample),
     Flush,

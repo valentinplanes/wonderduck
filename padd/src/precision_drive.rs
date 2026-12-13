@@ -62,15 +62,11 @@ impl PrecisionDrive {
                 played.saturating_add(sample.due_at.saturating_sub(due))
             })
         };
-        if self
+        let last_replay = self.last_replay;
+        if let Some(sample) = self
             .replay
-            .front()
-            .is_some_and(|sample| now >= replay_at(sample, self.last_replay))
+            .pop_front_if(|sample| now >= replay_at(sample, last_replay))
         {
-            let sample = self
-                .replay
-                .pop_front()
-                .expect("the replay queue has a sample");
             self.replay_velocity = sample.velocity;
             self.last_replay = Some((now, sample.due_at));
             replayed = true;

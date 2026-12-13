@@ -305,7 +305,7 @@ async fn run_sensor_at(shared: Arc<Shared>, launcher: &Path, config: SensorConfi
         tracing::info!(path = %launcher.display(), "single-zone sensor launcher not installed");
         return Ok(());
     }
-    let mut command = tokio::process::Command::new(&launcher);
+    let mut command = tokio::process::Command::new(launcher);
     command
         .args(["--bus", "5", "--hz"])
         .arg(config.hz.to_string())

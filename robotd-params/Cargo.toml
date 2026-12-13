@@ -9,7 +9,6 @@ description = "robotd's startup parameters — the schema, the defaults, and the
 # file with the real types, the real defaults and the real validation, instead of a copied
 # schema that drifts. `robotd` re-exports this as `crate::params`, so nothing there changed.
 [dependencies]
-duck-ipc-proto = { path = "../duck-ipc-proto" }
 serde = { workspace = true }
 toml = "0.9"
 # The official policy set describes itself in JSON, beside its `.onnx` files — what it contains

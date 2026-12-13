@@ -36,7 +36,7 @@ pub fn decode(
     // for every anchor. These arrays use 42 KB on the stack, with no per-class allocation.
     let mut best_scores = [f32::NEG_INFINITY; CANDIDATES];
     let mut best_classes = [0u8; CANDIDATES];
-    for (class, class_scores) in scores.chunks_exact(CANDIDATES).enumerate() {
+    for (class, class_scores) in scores.as_chunks::<CANDIDATES>().0.iter().enumerate() {
         for ((best_score, best_class), &score) in best_scores
             .iter_mut()
             .zip(best_classes.iter_mut())

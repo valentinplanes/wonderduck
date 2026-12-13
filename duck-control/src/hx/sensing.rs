@@ -103,8 +103,10 @@ impl HxIo {
                 got: blocks.len(),
             });
         }
-        let mut sensors = Sensors::default();
-        sensors.positions = DEFAULT_POSITION;
+        let mut sensors = Sensors {
+            positions: DEFAULT_POSITION,
+            ..Sensors::default()
+        };
         let mut servo_status = [duck_ipc_proto::ServoStatus::default(); NUM_JOINTS];
         let mut temps_c = [0.0; NUM_JOINTS];
         let mut volts = [0.0; NUM_JOINTS];
@@ -201,10 +203,10 @@ impl HxIo {
         if let Some(packet) = timed_imu {
             timing.mcu = Some(packet.timing);
         }
-        if self.unoq_feedback_started_ns.is_some() {
-            if let Some(sequence) = self.unoq_feedback_sequence {
-                timing.sequence = u64::from(sequence);
-            }
+        if self.unoq_feedback_started_ns.is_some()
+            && let Some(sequence) = self.unoq_feedback_sequence
+        {
+            timing.sequence = u64::from(sequence);
         }
         if self.imu.source() == ImuSource::Id200
             && let Some(bounds) = self.unoq_feedback_scan_start_ns

@@ -507,8 +507,8 @@ fn read_mouth_clip(clip: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let samples = wav.samples::<i16>().collect::<Result<Vec<_>, _>>().ok()?;
-    let frames = samples.chunks_exact(2);
-    let audible = |frame: &[i16]| frame.iter().any(|sample| sample.unsigned_abs() >= 328);
+    let frames = samples.as_chunks::<2>().0.iter();
+    let audible = |frame: &[i16; 2]| frame.iter().any(|sample| sample.unsigned_abs() >= 328);
     // Retain 5 ms at either edge of the audible samples so the clip keeps its fade.
     let frame_count = frames.len();
     let first = frames.clone().position(audible).unwrap_or(0).saturating_sub(240);

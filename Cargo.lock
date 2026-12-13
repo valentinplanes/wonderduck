@@ -2361,7 +2361,6 @@ dependencies = [
 name = "robotd-params"
 version = "0.1.7"
 dependencies = [
- "duck-ipc-proto",
  "serde",
  "serde_json",
  "thiserror",

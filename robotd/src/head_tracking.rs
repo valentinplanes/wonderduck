@@ -281,40 +281,6 @@ impl HeadHandoff {
     }
 }
 
-#[cfg(test)]
-mod home_tests {
-    use super::*;
-
-    #[test]
-    fn explicit_home_and_tracking_stop_use_the_same_two_axis_steps() {
-        let home = [0.35, 0.0];
-        let measured = [-0.2, 1.0];
-        let dt = 0.02;
-        let mut explicit = HeadHandoff::default();
-        let mut tracking = HeadHandoff::default();
-        tracking.update(true, false, Some(measured), Some(measured), home, 1, false, false, dt);
-        tracking.confirm(measured);
-
-        let mut last = measured;
-        for _ in 0..150 {
-            let next = explicit.update(false, false, None, Some(measured), home, 1, false, true, dt)
-                .expect("explicit home should keep a target");
-            let stopped = tracking.update(false, false, None, Some(measured), home, 1, false, false, dt)
-                .expect("tracking stop should keep a target");
-            assert_eq!(next, stopped);
-            for axis in 0..2 {
-                assert!((next[axis] - last[axis]).abs() <= GENTLE_HOME_SPEED_RAD_S[axis] * dt + 1e-9);
-                assert!((next[axis] - home[axis]).abs() <= (last[axis] - home[axis]).abs());
-            }
-            tracking.confirm(stopped);
-            explicit.confirm(next);
-            last = next;
-        }
-        assert_eq!(last, home);
-        assert!(explicit.update(false, false, None, Some(home), home, 2, false, false, dt).is_none());
-    }
-}
-
 impl HeadTracker {
     /// Clear both PID states; the next step initializes from joint feedback.
     pub fn reset(&mut self) {
@@ -374,5 +340,39 @@ impl HeadTracker {
 
         *self = next;
         Some(targets)
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_home_and_tracking_stop_use_the_same_two_axis_steps() {
+        let home = [0.35, 0.0];
+        let measured = [-0.2, 1.0];
+        let dt = 0.02;
+        let mut explicit = HeadHandoff::default();
+        let mut tracking = HeadHandoff::default();
+        tracking.update(true, false, Some(measured), Some(measured), home, 1, false, false, dt);
+        tracking.confirm(measured);
+
+        let mut last = measured;
+        for _ in 0..150 {
+            let next = explicit.update(false, false, None, Some(measured), home, 1, false, true, dt)
+                .expect("explicit home should keep a target");
+            let stopped = tracking.update(false, false, None, Some(measured), home, 1, false, false, dt)
+                .expect("tracking stop should keep a target");
+            assert_eq!(next, stopped);
+            for axis in 0..2 {
+                assert!((next[axis] - last[axis]).abs() <= GENTLE_HOME_SPEED_RAD_S[axis] * dt + 1e-9);
+                assert!((next[axis] - home[axis]).abs() <= (last[axis] - home[axis]).abs());
+            }
+            tracking.confirm(stopped);
+            explicit.confirm(next);
+            last = next;
+        }
+        assert_eq!(last, home);
+        assert!(explicit.update(false, false, None, Some(home), home, 2, false, false, dt).is_none());
     }
 }

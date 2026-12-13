@@ -357,12 +357,11 @@ impl Guard<'_> {
     }
 
     pub(crate) fn finish_maintenance_handoff(&mut self, phase: MaintenancePhase, error: Option<String>) {
-        if let Some(maintenance) = self.state.maintenance.as_mut() {
-            if maintenance.phase == MaintenancePhase::Requested {
+        if let Some(maintenance) = self.state.maintenance.as_mut()
+            && maintenance.phase == MaintenancePhase::Requested {
                 maintenance.phase = phase;
                 maintenance.error = error;
             }
-        }
     }
 
     pub(crate) fn finish_maintenance_return(&mut self) {

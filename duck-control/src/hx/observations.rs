@@ -124,7 +124,7 @@ impl HxIo {
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
                 Err(e) => return Err(IoError::Bus(format!("status serial read: {e}"))),
             }
-            if (bytes.len() >= 1 && bytes[0] != 0xff)
+            if (!bytes.is_empty() && bytes[0] != 0xff)
                 || (bytes.len() >= 2 && bytes[1] != 0xff)
                 || (bytes.len() >= 3 && bytes[2] != id)
                 || (bytes.len() >= 4 && bytes[3] != length + 2 && bytes[3] != 2)
@@ -188,7 +188,7 @@ impl HxIo {
                 late.extend_from_slice(&chunk[..count]);
                 last_data = Instant::now();
                 if late.len() > usize::from(length) + 6
-                    || (late.len() >= 1 && late[0] != 0xff)
+                    || (!late.is_empty() && late[0] != 0xff)
                     || (late.len() >= 2 && late[1] != 0xff)
                     || (late.len() >= 3 && late[2] != id)
                     || (late.len() >= 4 && late[3] != length + 2 && late[3] != 2)

@@ -1,0 +1,3 @@
+# Control-loop and tracking steps take the whole per-tick state explicitly; a struct for
+# each would only rename the arguments.
+too-many-arguments-threshold = 10

@@ -511,11 +511,10 @@ impl BusSummary {
             }
             return Ok(());
         };
-        if let Some(late) = self.late {
-            if let Some(value) = late.fields.values.get("missing_ids") {
+        if let Some(late) = self.late
+            && let Some(value) = late.fields.values.get("missing_ids") {
                 failure.fields.values.entry("missing_ids").or_insert_with(|| value.clone());
             }
-        }
         failure.fields.values.insert("location", "unknown".into());
         if let Some(diagnostic) = self.diagnostic {
             if let Some(value) = diagnostic.fields.values.get("location") {

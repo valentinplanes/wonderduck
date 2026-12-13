@@ -382,6 +382,8 @@ impl Controller {
 
     /// Install the preloaded policy without loading files in the control loop. On failure
     /// the caller keeps ownership, so a rejected controller swap cannot discard the model.
+    // The error hands the policy back by value on purpose (see above).
+    #[allow(clippy::result_large_err)]
     pub fn install_precision_policy(
         &mut self,
         policy: PrecisionPolicy,
@@ -1166,7 +1168,7 @@ impl Controller {
                 now,
             );
         }
-        if let Some(trace) = trace.as_deref_mut() {
+        if let Some(trace) = trace {
             trace.action = Some(action);
         }
         self.last_action = action;

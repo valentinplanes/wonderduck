@@ -23,6 +23,8 @@ fn run_robot(listener: &UnixListener, args: &[&str], method: &str, result: &Valu
                     Err(error) => panic!("waiting for robotctl to connect: {error}"),
                 }
             };
+            // macOS hands the accepted socket the listener's non-blocking mode; Linux does not.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();

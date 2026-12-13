@@ -351,6 +351,9 @@ pub enum Id {
 /// Every request is built from one of these and read back as one, so a method can never be
 /// paired with another method's parameters — the drift this crate exists to prevent.
 #[derive(Debug, Clone, PartialEq)]
+// One `Call` lives per request, briefly: the size of the largest variant
+// (`RobotCoordinatedTracking`) costs nothing, and boxing it would change every call site.
+#[allow(clippy::large_enum_variant)]
 pub enum Call {
     /// Version handshake. The first call on a connection.
     Hello(HelloParams),

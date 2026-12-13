@@ -188,13 +188,12 @@ fn exchange_inner(
     let mut reader = BufReader::new(stream);
     loop {
         let time_left = remaining(deadline)?;
-        if let (Some((bytes, period)), Some(next)) = (&heartbeat, next_heartbeat) {
-            if Instant::now() >= next {
+        if let (Some((bytes, period)), Some(next)) = (&heartbeat, next_heartbeat)
+            && Instant::now() >= next {
                 write_until(reader.get_mut(), bytes, deadline)?;
                 next_heartbeat = Some(Instant::now() + *period);
                 continue;
             }
-        }
         let timeout = next_heartbeat.map_or(time_left, |next| {
             time_left.min(next.saturating_duration_since(Instant::now()))
         });

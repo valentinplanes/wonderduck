@@ -72,69 +72,6 @@ pub struct FallRecovery {
     standing: FallPredictor,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clearance_finishes_the_configured_turn_when_tof_has_no_distance() {
-        let settings = Settings {
-            threshold_mm: 500,
-            settle: Duration::ZERO,
-            sample: Duration::ZERO,
-            restore: Duration::ZERO,
-            turn_initial: Duration::from_millis(20),
-            turn_final: Duration::from_millis(40),
-            linear_speed: 0.15,
-            angular_speed: 0.5,
-            head_step_deg: 2.0,
-        };
-        let now = Instant::now();
-        let invalid = Reading { distance_mm: None, stamp: 2 };
-        let blocked = Reading { distance_mm: Some(100), stamp: 1 };
-
-        let out_of_order = Reading { distance_mm: Some(100), stamp: 0 };
-        for reading in [None, Some(invalid), Some(out_of_order)] {
-            let mut maze = Maze::new(0.0);
-            maze.phase = Phase::TurnClearance(Turn::Left);
-            assert_eq!(maze.tick(now, &settings, Some(blocked), 0.0, false).twist,
-                       [0.0, 0.0, settings.angular_speed]);
-            assert_eq!(maze.phase(), "turn_clearance");
-
-            let output = maze.tick(now, &settings, reading, 0.0, false);
-            assert_eq!(output.twist, [0.0, 0.0, settings.angular_speed]);
-            assert_eq!(maze.phase(), "turn_final");
-
-            let stop_at = now + settings.turn_final;
-            let output = maze.tick(stop_at, &settings, reading, 0.0, false);
-            assert_eq!(output.twist, [0.0; 3]);
-            assert_eq!(maze.phase(), "turn_stopping");
-            maze.tick(stop_at, &settings, reading, 0.0, true);
-            assert_eq!(maze.tick(stop_at, &settings, reading, 0.0, true).twist,
-                       [settings.linear_speed, 0.0, 0.0]);
-        }
-    }
-
-    #[test]
-    fn recovery_waits_for_a_full_second_of_fresh_upright_samples() {
-        let mut recovery = FallRecovery::new();
-        let period = Duration::from_millis(20);
-        let upright = ImuData::default();
-
-        assert_eq!(recovery.observe(false, None, period), RecoveryState::Normal);
-        assert_eq!(recovery.observe(true, Some(&upright), period), RecoveryState::Paused);
-        for _ in 0..49 {
-            assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Paused);
-        }
-        assert_eq!(recovery.observe(false, None, period), RecoveryState::Paused);
-        for _ in 0..49 {
-            assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Paused);
-        }
-        assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Resumed);
-        assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Normal);
-    }
-}
-
 impl FallRecovery {
     pub fn new() -> Self {
         Self {
@@ -629,5 +566,68 @@ fn turn_speed(turn: Turn, settings: &Settings) -> f64 {
     match turn {
         Turn::Left => settings.angular_speed,
         Turn::Right | Turn::Blocked => -settings.angular_speed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearance_finishes_the_configured_turn_when_tof_has_no_distance() {
+        let settings = Settings {
+            threshold_mm: 500,
+            settle: Duration::ZERO,
+            sample: Duration::ZERO,
+            restore: Duration::ZERO,
+            turn_initial: Duration::from_millis(20),
+            turn_final: Duration::from_millis(40),
+            linear_speed: 0.15,
+            angular_speed: 0.5,
+            head_step_deg: 2.0,
+        };
+        let now = Instant::now();
+        let invalid = Reading { distance_mm: None, stamp: 2 };
+        let blocked = Reading { distance_mm: Some(100), stamp: 1 };
+
+        let out_of_order = Reading { distance_mm: Some(100), stamp: 0 };
+        for reading in [None, Some(invalid), Some(out_of_order)] {
+            let mut maze = Maze::new(0.0);
+            maze.phase = Phase::TurnClearance(Turn::Left);
+            assert_eq!(maze.tick(now, &settings, Some(blocked), 0.0, false).twist,
+                       [0.0, 0.0, settings.angular_speed]);
+            assert_eq!(maze.phase(), "turn_clearance");
+
+            let output = maze.tick(now, &settings, reading, 0.0, false);
+            assert_eq!(output.twist, [0.0, 0.0, settings.angular_speed]);
+            assert_eq!(maze.phase(), "turn_final");
+
+            let stop_at = now + settings.turn_final;
+            let output = maze.tick(stop_at, &settings, reading, 0.0, false);
+            assert_eq!(output.twist, [0.0; 3]);
+            assert_eq!(maze.phase(), "turn_stopping");
+            maze.tick(stop_at, &settings, reading, 0.0, true);
+            assert_eq!(maze.tick(stop_at, &settings, reading, 0.0, true).twist,
+                       [settings.linear_speed, 0.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn recovery_waits_for_a_full_second_of_fresh_upright_samples() {
+        let mut recovery = FallRecovery::new();
+        let period = Duration::from_millis(20);
+        let upright = ImuData::default();
+
+        assert_eq!(recovery.observe(false, None, period), RecoveryState::Normal);
+        assert_eq!(recovery.observe(true, Some(&upright), period), RecoveryState::Paused);
+        for _ in 0..49 {
+            assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Paused);
+        }
+        assert_eq!(recovery.observe(false, None, period), RecoveryState::Paused);
+        for _ in 0..49 {
+            assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Paused);
+        }
+        assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Resumed);
+        assert_eq!(recovery.observe(false, Some(&upright), period), RecoveryState::Normal);
     }
 }

@@ -1340,7 +1340,7 @@ fn requested_frame_pixels(sample: &gst::Sample, capture_format: &str) -> Option<
         let uv_start = (row / 2) * uv_stride;
         let luma = y.get(y_start..y_start + width)?;
         let chroma = uv.get(uv_start..uv_start + width)?;
-        for (luma, chroma) in luma.chunks_exact(2).zip(chroma.chunks_exact(2)) {
+        for (luma, chroma) in luma.as_chunks::<2>().0.iter().zip(chroma.as_chunks::<2>().0) {
             pixels.extend_from_slice(&[chroma[0], luma[0], chroma[1], luma[1]]);
         }
     }
