@@ -269,6 +269,13 @@ impl Sound {
     }
 
     pub fn repeat_mouth_if_idle(&mut self, held: bool, now: Instant) {
+        // Collect a finished one-shot player now rather than when the next sound plays: it
+        // already drove the amplifier enable low on its way out, but a robot that stays quiet
+        // kept it as a zombie for as long as it stayed quiet. A ride's child is reaped by its
+        // own landing path.
+        if self.ride == Ride::Off && self.child.as_mut().is_some_and(|child| !matches!(child.try_wait(), Ok(None))) {
+            self.child = None;
+        }
         if !held || !self.mouth_enabled {
             if let Some(repeat) = self.mouth_repeat.take() {
                 repeat.store(false, Ordering::Relaxed);
