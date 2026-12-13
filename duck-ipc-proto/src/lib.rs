@@ -1640,6 +1640,21 @@ pub enum SoundTag {
     Wheee,
     /// A random mouth sound from the robot’s prompt sounds.
     Mouth,
+    /// Mood calls: the same voice, coloured by arousal and valence.
+    Happy,
+    Excited,
+    Content,
+    Curious,
+    Surprised,
+    Sad,
+    Annoyed,
+    Sleepy,
+    /// Wordless babble with a statement's melody.
+    Babble,
+    /// Wordless babble that rises like a question.
+    BabbleAsk,
+    /// Wordless babble with an exclamation's arch.
+    BabbleExclaim,
 }
 
 impl SoundTag {
@@ -1654,6 +1669,17 @@ impl SoundTag {
             SoundTag::Coo => "coo",
             SoundTag::Wheee => "wheee",
             SoundTag::Mouth => "mouth",
+            SoundTag::Happy => "happy",
+            SoundTag::Excited => "excited",
+            SoundTag::Content => "content",
+            SoundTag::Curious => "curious",
+            SoundTag::Surprised => "surprised",
+            SoundTag::Sad => "sad",
+            SoundTag::Annoyed => "annoyed",
+            SoundTag::Sleepy => "sleepy",
+            SoundTag::Babble => "babble",
+            SoundTag::BabbleAsk => "babble_ask",
+            SoundTag::BabbleExclaim => "babble_exclaim",
         }
     }
 }

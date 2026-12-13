@@ -11,14 +11,14 @@ use crate::synth::SR;
 
 /// Attack time in seconds, modulated by `attack_sharpness`. `snappy = 1` for percussive
 /// recipes; lower for soft recipes that should still be soft on snappy ducks.
-fn attack(p: &Personality, dur: f64, snappy: f64) -> f64 {
+pub(crate) fn attack(p: &Personality, dur: f64, snappy: f64) -> f64 {
     let soft = 0.04 * dur;
     let sharp = 0.003 * dur;
     (soft + (sharp - soft) * p.attack_sharpness * snappy).max(0.001)
 }
 
 /// Shared core: harmonic osc + vibrato + jitter + (optional) AM buzz + breath.
-fn voice(
+pub(crate) fn voice(
     p: &Personality,
     t: &[f32],
     freq: &[f32],
