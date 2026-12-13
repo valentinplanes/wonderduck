@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use sounds::{BANK_VERSION, Personality, hardware_seed, render, render_all, to_wav};
+use sounds::{BANK_VERSION, Personality, hardware_seed, render, render_all, to_wav, vocal};
 
 #[derive(Parser)]
 #[command(
@@ -54,6 +54,23 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         variant: u32,
         /// ALSA device; the robot's codec by default.
+        #[arg(long, default_value = "plughw:aic3104")]
+        device: String,
+    },
+    /// A mood call, or wordless babble with the rhythm and melody of --text. Plays it, or
+    /// writes it with --out.
+    Say {
+        /// happy, excited, content, curious, surprised, sad, annoyed or sleepy.
+        mood: String,
+        /// Babble this sentence (French rhythm and melody; no words are spoken).
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        seed: Option<u32>,
+        #[arg(long, default_value_t = 0)]
+        variant: u32,
         #[arg(long, default_value = "plughw:aic3104")]
         device: String,
     },
@@ -161,6 +178,31 @@ fn main() -> Result<()> {
         } => {
             let p = Personality::from_seed(resolve_seed(seed)?);
             play_pcm(&render(&tag, &p, variant)?, &device)?;
+        }
+        Cmd::Say {
+            mood,
+            text,
+            out,
+            seed,
+            variant,
+            device,
+        } => {
+            let p = Personality::from_seed(resolve_seed(seed)?);
+            let Some(&(_, m)) = vocal::MOODS.iter().find(|(n, _)| *n == mood) else {
+                let names: Vec<&str> = vocal::MOODS.iter().map(|(n, _)| *n).collect();
+                bail!("unknown mood {mood:?}; one of {}", names.join(", "));
+            };
+            let buf = match text {
+                Some(t) => vocal::babble(&p, &t, m, variant),
+                None => vocal::call(&p, m, variant),
+            };
+            match out {
+                Some(path) => {
+                    to_wav(&buf, &path)?;
+                    println!("wrote {}", path.display());
+                }
+                None => play_pcm(&buf, &device)?,
+            }
         }
         Cmd::EnsureBank { dir, force, seed } => {
             let seed = resolve_seed(seed)?;

@@ -81,6 +81,9 @@ pub struct Sound {
     ride: Ride,
     /// Bank missing is logged once, not per press.
     warned_missing: bool,
+    /// The last bank file played, so the next pick of the same tag is a different variant:
+    /// hearing one sound twice in a row is what makes a pet sound like a recording.
+    last_pick: Option<PathBuf>,
     clip: Option<Clip>,
     mouth_playlist: Arc<arc_swap::ArcSwap<duck_ipc_proto::mouth_audio::Playlist>>,
     last_mouth_clip: Arc<arc_swap::ArcSwapOption<PathBuf>>,
@@ -101,6 +104,7 @@ impl Sound {
             wheee_held: Arc::new(AtomicBool::new(false)),
             ride: Ride::Off,
             warned_missing: false,
+            last_pick: None,
             clip: None,
             mouth_playlist: Arc::new(arc_swap::ArcSwap::from_pointee(duck_ipc_proto::mouth_audio::Playlist {
                 settings: duck_ipc_proto::mouth_audio::Settings::default(),
@@ -135,11 +139,16 @@ impl Sound {
             return None;
         }
         files.sort();
+        if files.len() > 1 {
+            files.retain(|f| Some(f) != self.last_pick.as_ref());
+        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as usize)
             .unwrap_or(0);
-        Some(files.swap_remove(nanos % files.len()))
+        let pick = files.swap_remove(nanos % files.len());
+        self.last_pick = Some(pick.clone());
+        Some(pick)
     }
 
     /// Stop whatever is on the PCM, now. The ride's abrupt exit, and what every one-shot
@@ -634,4 +643,26 @@ fn read_wav_pcm(path: &Path) -> Option<(u32, Vec<u8>)> {
         pos = body + sz + (sz & 1);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_never_repeats_the_last_variant() {
+        let bank = std::env::temp_dir().join(format!("robotd-pick-{}", std::process::id()));
+        std::fs::create_dir_all(bank.join("happy")).unwrap();
+        for name in ["happy_a.wav", "happy_b.wav"] {
+            std::fs::write(bank.join("happy").join(name), b"").unwrap();
+        }
+        let mut sound = Sound::new(bank.clone(), "null".into(), "aplay".into());
+        let mut last = sound.pick("happy").unwrap();
+        for _ in 0..20 {
+            let next = sound.pick("happy").unwrap();
+            assert_ne!(next, last);
+            last = next;
+        }
+        std::fs::remove_dir_all(bank).unwrap();
+    }
 }

@@ -1220,6 +1220,17 @@ impl Intents {
             SoundTag::Chirp,
             SoundTag::Coo,
             SoundTag::Mouth,
+            SoundTag::Happy,
+            SoundTag::Excited,
+            SoundTag::Content,
+            SoundTag::Curious,
+            SoundTag::Surprised,
+            SoundTag::Sad,
+            SoundTag::Annoyed,
+            SoundTag::Sleepy,
+            SoundTag::Babble,
+            SoundTag::BabbleAsk,
+            SoundTag::BabbleExclaim,
         ]
         .into_iter()
         .filter(|tag| bits & (1u32 << (*tag as u32)) != 0)

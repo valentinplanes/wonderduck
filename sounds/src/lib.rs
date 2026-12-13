@@ -6,8 +6,12 @@
 //! **variants** (small re-rolls within the same voice) so the duck doesn't sound like a
 //! stuck recording.
 //!
-//! Tags: `alarm`, `greet`, `inquire`, `peck`, `chirp`, `coo`, `wheee`. `wheee` is segmented
+//! Tags: `alarm`, `greet`, `inquire`, `peck`, `chirp`, `coo`, `wheee`; the moods `happy`,
+//! `excited`, `content`, `curious`, `surprised`, `sad`, `annoyed`, `sleepy`; and wordless
+//! babble `babble`, `babble_ask`, `babble_exclaim`. `wheee` is segmented
 //! (start / loop / end) so `robotd` can stream it for as long as the ride lasts.
+//!
+//! [`vocal`] adds mood calls and wordless babble on the same voice, rendered on demand.
 //!
 //! ## Ported from Python, and what that changed
 //!
@@ -25,6 +29,7 @@
 pub mod personality;
 pub mod rng;
 pub mod synth;
+pub mod vocal;
 pub mod voices;
 
 use std::path::{Path, PathBuf};
@@ -36,14 +41,15 @@ pub use synth::SR;
 
 /// Bump when the synth changes enough that existing banks should re-render on the next
 /// install — the `.seed` marker includes it, so old banks stop matching and regenerate.
-/// v4 was the last Python bank; v5 is the Rust port (new RNG, 48 kHz native).
-pub const BANK_VERSION: u32 = 5;
+/// v4 was the last Python bank; v5 is the Rust port (new RNG, 48 kHz native); v6 adds the
+/// mood calls and babble ([`vocal`]) — the seven older tags render exactly as in v5.
+pub const BANK_VERSION: u32 = 6;
 
 /// A recipe: personality + variant in, f32 mono at [`SR`] out.
 pub type Recipe = fn(&Personality, u32) -> Vec<f32>;
 
 /// Every tag and its recipe. Order is the render order, nothing more.
-pub const TAGS: [(&str, Recipe); 7] = [
+pub const TAGS: [(&str, Recipe); 18] = [
     ("alarm", voices::alarm),
     ("greet", voices::greet),
     ("inquire", voices::inquire),
@@ -51,6 +57,25 @@ pub const TAGS: [(&str, Recipe); 7] = [
     ("chirp", voices::chirp),
     ("coo", voices::coo),
     ("wheee", voices::wheee),
+    ("happy", |p, v| vocal::call(p, vocal::Mood::Happy, v)),
+    ("excited", |p, v| vocal::call(p, vocal::Mood::Excited, v)),
+    ("content", |p, v| vocal::call(p, vocal::Mood::Content, v)),
+    ("curious", |p, v| vocal::call(p, vocal::Mood::Curious, v)),
+    ("surprised", |p, v| {
+        vocal::call(p, vocal::Mood::Surprised, v)
+    }),
+    ("sad", |p, v| vocal::call(p, vocal::Mood::Sad, v)),
+    ("annoyed", |p, v| vocal::call(p, vocal::Mood::Annoyed, v)),
+    ("sleepy", |p, v| vocal::call(p, vocal::Mood::Sleepy, v)),
+    ("babble", |p, v| {
+        vocal::babble_phrase(p, '.', vocal::Mood::Happy, v)
+    }),
+    ("babble_ask", |p, v| {
+        vocal::babble_phrase(p, '?', vocal::Mood::Curious, v)
+    }),
+    ("babble_exclaim", |p, v| {
+        vocal::babble_phrase(p, '!', vocal::Mood::Excited, v)
+    }),
 ];
 
 /// How many variants each tag gets. The robot picks a random variant at play time, so more
@@ -60,7 +85,9 @@ pub fn variant_count(tag: &str) -> u32 {
     match tag {
         "greet" | "chirp" => 12,
         "wheee" => 6,
-        _ => 10,
+        "alarm" | "inquire" | "peck" | "coo" => 10,
+        // Moods and babble: ~15 each, because repetition is what breaks the illusion.
+        _ => 15,
     }
 }
 
