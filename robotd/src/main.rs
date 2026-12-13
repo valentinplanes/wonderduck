@@ -4737,6 +4737,7 @@ async fn control_loop<T: RobotIo>(
     let mut head_ema = [0.0f64; 4];
     // The emotion being played, if any, and whether the head could be commanded last tick.
     let mut playing: Option<emotion::Playing> = None;
+    let skill_sounds = emotion::skill_sounds(Path::new(emotion::SKILL_SOUNDS));
     let mut head_was_available = false;
     // The policy that drove last tick, which decides whether an emotion's body pose is played.
     let mut last_policy_label = String::new();
@@ -6287,7 +6288,11 @@ async fn control_loop<T: RobotIo>(
                         Ok(())
                     }
                 } else if let Some(controller) = controller.as_mut() {
-                    start_requested_skill(controller, &request.name)
+                    let started = start_requested_skill(controller, &request.name);
+                    if let (Ok(()), Some(voice), Some(tag)) = (&started, voice.as_mut(), skill_sounds.get(&request.name)) {
+                        voice.play(tag, false);
+                    }
+                    started
                 } else {
                     Err("the policy is not ready")
                 };
@@ -6341,6 +6346,9 @@ async fn control_loop<T: RobotIo>(
                             Ok(true) => {
                                 manual_action_started = true;
                                 tracing::warn!(skill = %name, "skill started");
+                                if let (Some(voice), Some(tag)) = (voice.as_mut(), skill_sounds.get(&name)) {
+                                    voice.play(tag, false);
+                                }
                             }
                             Ok(false) => {}
                             Err(reason) => {

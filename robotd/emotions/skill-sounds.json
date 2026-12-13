@@ -1,0 +1,17 @@
+{
+ "clip_excited": "excited",
+ "clip_excited_push": "excited",
+ "clip_excited_pushft": "excited",
+ "clip_giggle": "excited",
+ "clip_giggle_push": "excited",
+ "clip_tremendous": "excited",
+ "clip_tremendous_more": "excited",
+ "clip_shy": "content",
+ "clip_shy_push": "content",
+ "clip_proud": "babble_exclaim",
+ "clip_proud_push": "babble_exclaim",
+ "clip_sassy": "babble_exclaim",
+ "clip_sassy_push": "babble_exclaim",
+ "clip_hmph": "annoyed",
+ "clip_hmph_push": "annoyed"
+}

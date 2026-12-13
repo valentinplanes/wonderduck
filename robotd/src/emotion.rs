@@ -47,6 +47,48 @@ use serde::Deserialize;
 // a set shipped in the release as upstream does, once the release script packages them.
 pub const EMOTIONS_DIR: &str = "/var/lib/robot/emotions";
 
+/// Sounds for one-shot skills: `{"clip_excited": "excited", ...}`, skill name to voice-bank tag,
+/// played when the skill starts. Its own file rather than a `robotd.toml` key because every other
+/// daemon parses that file strictly, and outside [`EMOTIONS_DIR`] because every `.json` there is
+/// read as an emotion.
+pub const SKILL_SOUNDS: &str = "/var/lib/robot/skill-sounds.json";
+
+/// The skill sounds in `path`. No file is no sounds; an unknown tag is dropped with a warning.
+pub fn skill_sounds(path: &Path) -> BTreeMap<String, &'static str> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(e) => {
+            tracing::warn!(file = %path.display(), error = %e, "skill sounds not read");
+            return BTreeMap::new();
+        }
+    };
+    parse_skill_sounds(&text).unwrap_or_else(|e| {
+        tracing::warn!(file = %path.display(), error = %e, "skill sounds skipped");
+        BTreeMap::new()
+    })
+}
+
+fn parse_skill_sounds(text: &str) -> Result<BTreeMap<String, &'static str>, String> {
+    let raw: BTreeMap<String, String> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    Ok(raw.into_iter().filter_map(|(skill, tag)| {
+        let known = SOUND_TAGS.iter().find(|known| **known == tag).copied();
+        if known.is_none() {
+            tracing::warn!(skill, tag, "skill sound: no such voice-bank tag");
+        }
+        Some((skill, known?))
+    }).collect())
+}
+
+#[cfg(test)]
+#[test]
+fn skill_sounds_keep_known_tags() {
+    let sounds = parse_skill_sounds(r#"{"clip_shy": "content", "clip_x": "nope"}"#).unwrap();
+    assert_eq!(sounds.get("clip_shy"), Some(&"content"));
+    assert_eq!(sounds.len(), 1);
+    assert!(parse_skill_sounds("[").is_err());
+}
+
 /// Index of `neck_pitch` in the joint arrays; the four head joints follow in the head command's
 /// order (neck_pitch, head_pitch, head_yaw, head_roll).
 const NECK_INDEX: usize = 5;
