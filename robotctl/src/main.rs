@@ -1474,7 +1474,6 @@ fn run_policy_skill(
         name: name.clone(),
         path,
         duration,
-        sound: None,
         chain: false,
         command: command_spec
             .as_deref()

@@ -768,11 +768,6 @@ impl Controller {
     }
 
     /// Every one-shot skill this robot has, in priority order — what a client may ask for.
-    /// The bank tag a skill plays when it starts, if its definition names one.
-    pub fn skill_sound(&self, index: usize) -> Option<&str> {
-        self.skills.skills.get(index)?.sound.as_deref()
-    }
-
     pub fn skill_names(&self) -> Vec<String> {
         self.skills
             .skills
